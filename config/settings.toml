@@ -18,3 +18,30 @@ naukri_per_day = 5
 # LangSmith project name. Tracing itself is switched on by JOBHUNT_TRACING=true
 # in .env (ADR-007) so the anonymizer is always applied.
 project = "jobhunt"
+
+[http]
+# Seconds to wait for one HTTP response.
+timeout_seconds = 30
+# Politeness: minimum gap between two requests to the same host, in seconds.
+min_gap_seconds = 1.0
+user_agent = "jobhunt/0.1 (personal job-search tool)"
+
+[http.host_gap_seconds]
+# Per-host overrides of min_gap_seconds (large public job-board APIs).
+"boards-api.greenhouse.io" = 0.5
+"api.ashbyhq.com" = 0.5
+
+[discover]
+# Remote-job feeds swept on every run (besides the ATS boards in data/boards.json).
+feeds = ["remotive", "remoteok", "jobicy"]
+# A board or feed response is reused from the HTTP cache for this long.
+cache_hours = 6
+# How many sources are fetched at the same time (LangGraph max_concurrency).
+max_concurrency = 16
+# New boards probed per run (links to ATS boards found in job descriptions).
+max_probe = 25
+# Days before a rejected board candidate is probed again.
+reject_retry_days = 30
+# SmartRecruiters boards with more than 300 postings are read for this country
+# only (ISO code such as "in"). Empty: read the first 500 postings of any country.
+large_board_country = ""

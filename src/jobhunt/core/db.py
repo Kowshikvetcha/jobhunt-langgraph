@@ -31,6 +31,76 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX llm_usage_day ON llm_usage(day);
     """,
+    # 2 — M1: discovered jobs, the board registry, and per-source health
+    """
+    -- One row per posting. Facts only: triage results get their own table (M2),
+    -- so this schema does not change when the triage rules do.
+    CREATE TABLE jobs (
+        id           TEXT PRIMARY KEY,   -- "<ats>:<token>:<job id>" or "<feed>:<id>"
+        source       TEXT NOT NULL,      -- greenhouse, lever, ..., remotive, remoteok, jobicy
+        external_id  TEXT NOT NULL,
+        company      TEXT NOT NULL DEFAULT '',
+        title        TEXT NOT NULL DEFAULT '',
+        location     TEXT NOT NULL DEFAULT '',
+        url          TEXT NOT NULL DEFAULT '',
+        ats          TEXT,               -- ATS that hosts the application form, if known
+        board_token  TEXT,
+        ats_job_id   TEXT,
+        posted_at    TEXT NOT NULL DEFAULT '',
+        first_seen   TEXT NOT NULL,
+        last_seen    TEXT NOT NULL,      -- refreshed at most once a day (see core/jobs.py)
+        first_run_id TEXT NOT NULL
+    );
+    CREATE INDEX jobs_first_run ON jobs(first_run_id);
+    CREATE INDEX jobs_first_seen ON jobs(first_seen);
+
+    -- Job descriptions live apart from `jobs`: every run touches every job row
+    -- (last_seen), and SQLite rewrites a whole row on update. With ~7 KB of JD
+    -- text inside each row, that was ~135 MB of writes per run; this way a
+    -- re-seen job is a ~300-byte update, and a JD is written only when new or
+    -- longer. (Measured in M1: 30 s of commits per run -> see chapter 04.)
+    CREATE TABLE job_texts (
+        job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        jd     TEXT NOT NULL         -- plain text
+    );
+
+    -- ATS boards to sweep: curated (data/boards.json) or discovered (found as
+    -- links in job descriptions and verified by a probe).
+    CREATE TABLE boards (
+        ats          TEXT NOT NULL,
+        token        TEXT NOT NULL,      -- as used in URLs (SmartRecruiters keeps case)
+        token_norm   TEXT NOT NULL,      -- lower-case, for de-duplication
+        origin       TEXT NOT NULL CHECK (origin IN ('curated', 'discovered')),
+        status       TEXT NOT NULL CHECK (status IN ('active', 'rejected')),
+        found_in     TEXT,               -- job id whose text linked to it (discovered)
+        added_at     TEXT NOT NULL,
+        last_checked TEXT,
+        last_status  TEXT,
+        fail_streak  INTEGER NOT NULL DEFAULT 0,  -- consecutive not_found / error results
+        PRIMARY KEY (ats, token_norm)
+    );
+
+    CREATE TABLE discover_runs (
+        run_id      TEXT PRIMARY KEY,
+        started_at  TEXT NOT NULL,
+        finished_at TEXT,
+        summary     TEXT                 -- JSON
+    );
+
+    -- Source health: one row per source per run. A failed fetch is a row with
+    -- status 'error', never silently "no jobs".
+    CREATE TABLE source_runs (
+        run_id      TEXT NOT NULL REFERENCES discover_runs(run_id),
+        source_id   TEXT NOT NULL,       -- "greenhouse:acme" or "feed:remotive"
+        round       INTEGER NOT NULL,    -- 0 = known sources, 1 = probes of new boards
+        status      TEXT NOT NULL CHECK (status IN ('ok', 'empty', 'not_found', 'error')),
+        jobs_seen   INTEGER NOT NULL DEFAULT 0,
+        jobs_new    INTEGER NOT NULL DEFAULT 0,
+        error       TEXT,
+        duration_ms INTEGER,
+        PRIMARY KEY (run_id, source_id)
+    );
+    """,
 ]
 
 

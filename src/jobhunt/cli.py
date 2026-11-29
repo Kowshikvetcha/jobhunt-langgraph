@@ -1,7 +1,7 @@
 """The `jobhunt` command line (Typer + Rich).
 
-M0 commands: doctor, hello, budget, diagrams. Later milestones add discover,
-triage, apply, pending, approve, ...
+M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
+Later milestones add triage, apply, pending, approve, ...
 """
 
 from __future__ import annotations
@@ -33,7 +33,10 @@ console = Console()
 # Graphs that `jobhunt diagrams` renders: name -> "module:attribute"
 DIAGRAM_GRAPHS = {
     "jd_summary": "jobhunt.playground.jd_summary:graph",
+    "discover": "jobhunt.discover.graph:graph",
 }
+
+STATUS_STYLE = {"ok": "green", "empty": "dim", "not_found": "yellow", "error": "red"}
 
 PROVIDER_PACKAGES = {
     "openai": ("langchain_openai", "OPENAI_API_KEY"),
@@ -63,7 +66,8 @@ def init() -> None:
         console.print(f"[dim]exists [/] {item}")
     console.print(
         "\nNext: put your OPENAI_API_KEY in .env, list your private values in "
-        "data/private_values.txt, then run `uv run jobhunt doctor`."
+        "data/private_values.txt and your job boards in data/boards.json, "
+        "then run `uv run jobhunt doctor`."
     )
 
 
@@ -122,6 +126,21 @@ def doctor() -> None:
     except Exception as exc:  # pragma: no cover - environment specific
         table.add_row("sqlite-vec", _status(False), repr(exc))
     table.add_row("domain db", _status(True), str(s.paths.domain_db))
+
+    # --- job boards (M1) ---
+    from jobhunt.discover.registry import BoardsFileError, load_boards_file
+
+    try:
+        boards = load_boards_file(s.paths.boards_file)
+        n = sum(len(v) for v in boards.values())
+        detail = (
+            f"{n} boards in data/boards.json"
+            if s.paths.boards_file.exists()
+            else ("data/boards.json missing: run `uv run jobhunt init`")
+        )
+        table.add_row("job boards", _status(n > 0 or None), detail)
+    except BoardsFileError as exc:
+        table.add_row("job boards", _status(False), str(exc))
 
     # --- budget ---
     spent = services.budget.spent_today()
@@ -216,6 +235,123 @@ def budget() -> None:
         )
     console.print(table)
     console.print(f"spent ${services.budget.spent_today():.4f} of ${services.budget.cap:.2f}")
+
+
+def _print_result(r: dict) -> None:
+    style = STATUS_STYLE.get(r["status"], "white")
+    probe = " [dim](new board)[/]" if r["origin"] == "candidate" else ""
+    ms = f"{r['duration_ms']:>6} ms" if r.get("duration_ms") is not None else "         "
+    line = (
+        f"  [{style}]{r['status']:<9}[/] {r['source_id']:<40} "
+        f"{r['jobs_seen']:>5} jobs {r['jobs_new']:>4} new {ms}{probe}"
+    )
+    console.print(line, highlight=False)
+    if r.get("error"):
+        console.print(f"            [{style}]{r['error'][:160]}[/]", highlight=False)
+
+
+@app.command()
+def discover(
+    only: Annotated[
+        list[str] | None,
+        typer.Option(help="Fetch only this source, e.g. greenhouse:acme or feed:remotive."),
+    ] = None,
+    feeds: Annotated[bool, typer.Option(help="Include the remote-job feeds.")] = True,
+    discovery: Annotated[
+        bool, typer.Option(help="Probe new boards linked from new job descriptions.")
+    ] = True,
+    fresh: Annotated[bool, typer.Option(help="Ignore cached HTTP responses.")] = False,
+) -> None:
+    """Fetch every job board and feed in parallel and save the postings (M1)."""
+    from jobhunt.core.context import AppContext
+    from jobhunt.core.http import HttpClient
+    from jobhunt.core.tracing import traced
+    from jobhunt.discover.graph import graph
+    from jobhunt.discover.registry import BoardsFileError
+
+    services = default_services()
+    s = services.settings
+    inputs: dict = {"include_feeds": feeds, "discovery": discovery}
+    if only:
+        inputs["only"] = only
+
+    async def run() -> dict:
+        summary: dict = {}
+        async with HttpClient.from_settings(s, fresh=fresh) as http:
+            # LEARN: max_concurrency caps how many tasks of one super-step run
+            # at the same time — here, how many sources are fetched at once.
+            async for chunk in graph.astream(
+                inputs,
+                context=AppContext(services=services, http=http),
+                config={"max_concurrency": s.discover.max_concurrency},
+                stream_mode="updates",
+            ):
+                for node, update in chunk.items():
+                    update = update or {}
+                    if node == "plan_sources":
+                        console.print(f"fetching {len(update['sources'])} sources...")
+                    for r in update.get("results", []):
+                        _print_result(r)
+                    if node == "collect" and update.get("candidates"):
+                        n = len(update["candidates"])
+                        console.print(f"probing {n} new boards found in job descriptions...")
+                    if node == "finish":
+                        summary = update["summary"]
+        return summary
+
+    try:
+        with traced(s, tags=["discover"]):
+            summary = asyncio.run(run())
+    except BoardsFileError as exc:
+        console.print(f"[red]data/boards.json:[/] {exc}")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"\n[bold]{summary['sources']} sources[/]: [green]{summary['ok']} ok[/], "
+        f"{summary['empty']} empty, [yellow]{summary['not_found']} not found[/], "
+        f"[red]{summary['error']} failed[/]. "
+        f"Jobs: {summary['jobs_seen']} seen, [bold]{summary['jobs_new']} new[/]."
+    )
+    if summary["probed"]:
+        found = ", ".join(summary["discovered"]) or "none"
+        console.print(f"New boards: probed {summary['probed']}, added: {found}")
+    if summary["not_found"] or summary["error"]:
+        console.print("[dim]Board health over time: `uv run jobhunt boards`[/]")
+
+
+@app.command()
+def jobs(
+    limit: Annotated[int, typer.Option(help="How many to show.")] = 20,
+    new: Annotated[bool, typer.Option(help="Only jobs first seen in the last run.")] = False,
+) -> None:
+    """List the most recently discovered jobs."""
+    repo = default_services().jobs
+    run_id = None
+    if new and (last := repo.last_run()):
+        run_id = last["run_id"]
+    table = Table("first seen", "source", "company", "title", "location", title="jobs")
+    for j in repo.recent_jobs(limit, run_id=run_id):
+        table.add_row(j["first_seen"][:10], j["source"], j["company"], j["title"], j["location"])
+    console.print(table)
+    console.print(f"{repo.count_jobs()} jobs in the database")
+
+
+@app.command()
+def boards() -> None:
+    """Show every job board with its last status and failure streak."""
+    table = Table("ats", "board", "origin", "status", "last result", "fails", "checked")
+    for b in default_services().jobs.boards_overview():
+        style = STATUS_STYLE.get(b["last_status"] or "", "white")
+        table.add_row(
+            b["ats"],
+            b["token"],
+            b["origin"],
+            b["status"],
+            f"[{style}]{b['last_status'] or '-'}[/]",
+            str(b["fail_streak"]),
+            (b["last_checked"] or "-")[:16],
+        )
+    console.print(table)
 
 
 @app.command()

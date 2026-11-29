@@ -21,7 +21,17 @@ def test_init_creates_folders_and_starter_files(tmp_path: Path):
     root = fresh_clone(tmp_path)
     report = init_project(root)
 
-    assert set(report.created) == {"data/", "state/", ".env", "data/private_values.txt"}
+    assert set(report.created) == {
+        "data/",
+        "state/",
+        ".env",
+        "data/private_values.txt",
+        "data/boards.json",
+    }
+    # the boards template is valid and every listed ATS is supported
+    from jobhunt.discover.registry import load_boards_file
+
+    assert sum(len(v) for v in load_boards_file(root / "data" / "boards.json").values()) > 0
     assert (root / ".env").read_text() == (root / ".env.example").read_text()
     # the template keeps the instructions and sections but ships no sample values
     values_file = root / "data" / "private_values.txt"

@@ -11,6 +11,7 @@ import pytest
 
 from jobhunt.core.budget import BudgetTracker
 from jobhunt.core.db import open_domain_db
+from jobhunt.core.jobs import JobsRepo
 from jobhunt.core.models import ModelRegistry, parse_models_config
 from jobhunt.core.services import Services
 from jobhunt.core.settings import load_settings
@@ -43,7 +44,15 @@ def make_services(home: Path):
             today=(lambda: today) if today else dt.date.today,
         )
         return Services(
-            settings=settings, models=ModelRegistry(configs, overrides=models), budget=budget
+            settings=settings,
+            models=ModelRegistry(configs, overrides=models),
+            budget=budget,
+            jobs=JobsRepo(open_domain_db(home / "state" / "jobhunt.db")),
         )
 
     return _make
+
+
+@pytest.fixture
+def jobs_repo(tmp_path: Path) -> JobsRepo:
+    return JobsRepo(open_domain_db(tmp_path / "jobs.db"))

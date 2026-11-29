@@ -3,6 +3,7 @@
   "dependencies": ["."],
   "graphs": {
     "jd_summary": "./src/jobhunt/playground/jd_summary.py:graph",
+    "discover": "./src/jobhunt/discover/graph.py:graph",
     "loop_probe": "./src/jobhunt/playground/loop_probe.py:graph"
   },
   "env": ".env",

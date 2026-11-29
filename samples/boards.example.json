@@ -1,0 +1,10 @@
+{
+  "_comment": "ATS job boards the discover graph sweeps. Copied to data/boards.json by `jobhunt init`; edit that copy. The board name is the company's slug in its public board URL: boards.greenhouse.io/<name>, jobs.lever.co/<name>, jobs.ashbyhq.com/<name>, apply.workable.com/<name>, careers.smartrecruiters.com/<name>, <name>.recruitee.com, <name>.breezy.hr. These examples are public boards.",
+  "greenhouse": ["gitlab"],
+  "lever": ["spotify"],
+  "ashby": ["notion"],
+  "workable": ["huggingface"],
+  "smartrecruiters": [],
+  "recruitee": ["bunq"],
+  "breezy": []
+}

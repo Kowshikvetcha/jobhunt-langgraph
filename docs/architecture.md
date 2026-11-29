@@ -8,7 +8,7 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | Graph | Thread | Purpose | Status |
 |---|---|---|---|
 | `jd_summary` (playground) | none | Learning graph: summarize a JD, judge loop | ✅ M0 |
-| `discover` | one per run | Fan out over ATS boards and feeds, normalize, dedupe, persist; per-source health | M1 |
+| `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions | ✅ M1 |
 | `triage` | one per run | Rule gates → LLM fit (structured) → judge on borderline → verdict | M2 |
 | `application` | **one per job attempt** (`job:<id>:<n>`) | review → tailor ∥ answers → prepare (dry run) → **approve** → submit + confirm → record | M3–M7 |
 | `tailor` (subgraph) | in application | rewrite → judge fact-check → loop ≤ 2 → PDF | M5 |
@@ -32,16 +32,19 @@ flowchart TB
     subgraph Graphs
         G[discover / triage / application / tracker]
     end
-    subgraph Core["core/ (M0)"]
+    subgraph Core["core/"]
         CTX[AppContext + Services]
         MOD[ModelRegistry - roles]
         BUD[BudgetTracker]
+        JOB[JobsRepo - M1]
+        HTTP[HttpClient - throttle + cache - M1]
         ENV[env isolation]
         TRC[tracing + anonymizer]
         PII[pii]
     end
     subgraph Storage["state/ (SQLite)"]
         DOM[(jobhunt.db - domain)]
+        HC[(http_cache.db - M1)]
         CK[(checkpoints.db - M3)]
         ST[(store.db - M4)]
     end
@@ -49,10 +52,23 @@ flowchart TB
     WEB --> G
     STUDIO --> G
     G --> CTX
-    CTX --> MOD & BUD
+    CTX --> MOD & BUD & JOB & HTTP
     BUD --> DOM
+    JOB --> DOM
+    HTTP --> HC
     G -.-> CK & ST
 ```
+
+## Domain tables (state/jobhunt.db)
+
+| Table | Holds | Since |
+|---|---|---|
+| `llm_usage` | every LLM call's tokens and cost (daily budget) | M0 |
+| `jobs` | one row per posting: source, company, title, location, URL, ATS ids, first/last seen | M1 |
+| `job_texts` | the job description text, apart from `jobs` (ADR-011) | M1 |
+| `boards` | curated + discovered ATS boards, status, last result, failure streak (ADR-013) | M1 |
+| `discover_runs` | one row per discover run, with its summary | M1 |
+| `source_runs` | per-source health: one row per source per run (ADR-012) | M1 |
 
 ## Where things live
 
@@ -62,7 +78,8 @@ flowchart TB
 | `data/` (gitignored) | Personal profile, résumé, preferences, private values |
 | `samples/` | Synthetic data for tests, demos, Studio |
 | `state/` (gitignored) | SQLite databases and generated artifacts |
-| `src/jobhunt/core/` | settings, env isolation, models, budget, DB, tracing, PII |
+| `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII |
+| `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction) |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
-| `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (M0 Windows checks) |
+| `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |
 | `docs/learn/` | concept chapters; `docs/decisions/` ADRs; `docs/graphs/` generated diagrams |

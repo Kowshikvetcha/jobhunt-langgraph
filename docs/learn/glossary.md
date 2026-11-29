@@ -21,8 +21,14 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Agent Server / `langgraph dev`** | The server that hosts graphs listed in `langgraph.json`; Studio talks to it. |
 | **Studio** | Visual debugger for graphs served by an Agent Server. |
 | **LangSmith** | LangChain's tracing/evaluation service. Here always used through an anonymizer. |
-| **Send** | Return `Send("node", payload)` objects from a conditional edge to run a node once per item, in parallel (map-reduce). (M1) |
-| **RetryPolicy / CachePolicy** | Per-node automatic retries and result caching. (M1, M2) |
+| **Send** | Return `Send("node", payload)` objects from a conditional edge to run a node once per item, in parallel (map-reduce). The node receives the payload, not the state. (M1) |
+| **Map-reduce** | Run one task per item in parallel (map: `Send`), then combine the results in one place (reduce: a reducer plus the next node, which runs once after every task). (M1) |
+| **`max_concurrency`** | Run config: the most tasks of one super-step that run at the same time. (M1) |
+| **Input / output schema** | `StateGraph(State, input_schema=..., output_schema=...)`: what callers may pass in and what `invoke()` returns; the full state stays internal. (M1) |
+| **RetryPolicy** | Per-node automatic retries with backoff; `retry_on` says which exceptions are worth retrying. An explicit `retry_on` replaces the default rule. (M1) |
+| **TimeoutPolicy** | Per-node time cap per attempt (`run_timeout`, or `idle_timeout` refreshed by progress). Raises `NodeTimeoutError`. (M1) |
+| **Error handler / `NodeError`** | `add_node(..., error_handler=fn)`: called once a node has failed for good, with the failed task's input and a `NodeError`; its update replaces the failed one. Runs as a hidden node with no edges. (M1) |
+| **CachePolicy** | Per-node result caching keyed on the node's input. (M2) |
 | **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver`). Enables pause/resume, crash recovery and time travel. (M3) |
 | **Thread** | One persisted execution history, identified by `thread_id`. Here: one per job application attempt. (M3) |
 | **Durability** | When checkpoints are written: `"exit"`, `"async"` or `"sync"`. (M3) |
@@ -33,5 +39,5 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Tool** | A function a model may choose to call (`@tool`). (M6c) |
 | **Agent / `create_agent`** | An LLM in a loop that calls tools until it decides it is done. (M6c) |
 | **Middleware** | Hooks around an agent's model/tool calls (limits, human approval, summarization). (M6c) |
-| **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M6b) |
+| **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M1 job upserts; M6b submits) |
 | **ADR** | Architecture Decision Record: a short document recording one decision, its alternatives and trade-offs (`docs/decisions/`). |

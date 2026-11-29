@@ -15,3 +15,7 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [007](ADR-007-tracing.md) | **LangSmith tracing only through an anonymizer** | M0 |
 | [008](ADR-008-llm-budget.md) | **Daily LLM budget with a hard stop** | M0 |
 | [009](ADR-009-sqlite.md) | **SQLite** for all local state; domain DB separate from checkpoints | M0 |
+| [010](ADR-010-http-client.md) | **httpx** async client: per-host throttle, compressed response cache, **no retries of its own** | M1 |
+| [011](ADR-011-postings-out-of-state.md) | **Postings go straight to the DB** in the map step; state carries counts; JD text in its own table | M1 |
+| [012](ADR-012-fan-out-failures.md) | **Fan-out failures**: expected → data, transient → `RetryPolicy`, rest → `error_handler` | M1 |
+| [013](ADR-013-board-registry.md) | **Board registry**: curated file + discovered boards in the DB, verified by ≥ 1 posting | M1 |

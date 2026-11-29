@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from jobhunt.core.budget import BudgetTracker
 from jobhunt.core.db import open_domain_db
 from jobhunt.core.env import EnvReport, activate_project_env
+from jobhunt.core.jobs import JobsRepo
 from jobhunt.core.models import ModelRegistry, parse_models_config
 from jobhunt.core.settings import AppSettings, load_settings, project_root
 
@@ -27,6 +28,7 @@ class Services:
     settings: AppSettings
     models: ModelRegistry
     budget: BudgetTracker
+    jobs: JobsRepo | None = None
     env: EnvReport | None = None
 
 
@@ -41,7 +43,12 @@ def build_services() -> Services:
         daily_usd_cap=settings.budget.daily_usd_cap,
         prices={role: cfg.price for role, cfg in configs.items()},
     )
-    return Services(settings=settings, models=ModelRegistry(configs), budget=budget, env=env)
+    # A second connection for job data: each repo serialises its own connection
+    # with its own lock; WAL lets the two connections work side by side.
+    jobs = JobsRepo(open_domain_db(settings.paths.domain_db))
+    return Services(
+        settings=settings, models=ModelRegistry(configs), budget=budget, jobs=jobs, env=env
+    )
 
 
 @functools.cache

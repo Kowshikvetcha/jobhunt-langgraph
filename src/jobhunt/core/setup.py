@@ -56,4 +56,13 @@ def init_project(root: Path) -> InitReport:
         values.write_text(_private_values_template(example), encoding="utf-8")
         report.created.append(rel(values))
 
+    # data/boards.json: the ATS job boards the discover graph sweeps (M1).
+    boards = root / "data" / "boards.json"
+    boards_example = root / "samples" / "boards.example.json"
+    if boards.exists():
+        report.kept.append(rel(boards))
+    elif boards_example.exists():
+        shutil.copyfile(boards_example, boards)
+        report.created.append(rel(boards))
+
     return report

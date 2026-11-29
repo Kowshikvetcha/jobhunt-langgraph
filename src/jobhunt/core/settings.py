@@ -59,6 +59,22 @@ class TracingSettings(BaseModel):
     project: str = "jobhunt"
 
 
+class HttpSettings(BaseModel):
+    timeout_seconds: float = Field(30.0, gt=0)
+    min_gap_seconds: float = Field(1.0, ge=0)
+    host_gap_seconds: dict[str, float] = Field(default_factory=dict)
+    user_agent: str = "jobhunt/0.1 (personal job-search tool)"
+
+
+class DiscoverSettings(BaseModel):
+    feeds: list[str] = Field(default_factory=lambda: ["remotive", "remoteok", "jobicy"])
+    cache_hours: float = Field(6.0, ge=0)
+    max_concurrency: int = Field(16, ge=1)
+    max_probe: int = Field(25, ge=0)
+    reject_retry_days: int = Field(30, ge=0)
+    large_board_country: str = ""
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -84,12 +100,22 @@ class Paths(BaseModel):
     def private_values(self) -> Path:
         return self.data / "private_values.txt"
 
+    @property
+    def http_cache_db(self) -> Path:
+        return self.state / "http_cache.db"
+
+    @property
+    def boards_file(self) -> Path:
+        return self.data / "boards.json"
+
 
 class AppSettings(BaseModel):
     paths: Paths
     budget: BudgetSettings = BudgetSettings()
     caps: CapsSettings = CapsSettings()
     tracing: TracingSettings = TracingSettings()
+    http: HttpSettings = HttpSettings()
+    discover: DiscoverSettings = DiscoverSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

@@ -8,9 +8,11 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 0 (foundations).** Project setup, the model layer, the
-> budget, privacy guards and a first learning graph are done. Later milestones
-> build the pipeline graphs. See the [roadmap](docs/learn/00-roadmap.md).
+> **Status: Milestone 1 (discover).** Foundations (M0) and the discover graph
+> are done: it fetches every configured ATS board and remote feed in parallel
+> (~115 sources, ~19,000 postings in under 40 s), records each source's health,
+> and finds new boards. Later milestones build triage, applying and tracking.
+> See the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -41,11 +43,15 @@ Python, and reads only its own `.env` ([ADR-004](docs/decisions/ADR-004-own-envi
 
 ```powershell
 uv sync                                  # creates .venv on uv-managed CPython 3.12
-uv run jobhunt init                      # creates data/, state/, .env, data/private_values.txt
-#   then: put OPENAI_API_KEY in .env, and list your private values in data/private_values.txt
+uv run jobhunt init                      # creates data/, state/, .env, private_values.txt, boards.json
+#   then: put OPENAI_API_KEY in .env, list your private values in data/private_values.txt,
+#   and the job boards you follow in data/boards.json
 uv run pre-commit install                # blocks personal data from commits
-uv run jobhunt doctor                    # checks Python, .env, models, storage, privacy
+uv run jobhunt doctor                    # checks Python, .env, models, storage, boards, privacy
 uv run jobhunt hello                     # runs the first learning graph
+uv run jobhunt discover                  # fetches every board and feed in parallel (M1)
+uv run jobhunt jobs --new                # postings first seen in the last run
+uv run jobhunt boards                    # each board's last result and failure streak
 uv run pytest                            # offline tests (fake models)
 uv run pytest -m live                    # one real call per model role
 uv run langgraph dev                     # LangGraph Studio for the graphs in langgraph.json
@@ -58,6 +64,8 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [00 Roadmap](docs/learn/00-roadmap.md) | Milestones and which concept each one teaches |
 | [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |
+| [03 Parallelism](docs/learn/03-parallelism.md) | `Send` fan-out, reducers, map-reduce, `max_concurrency`, input/output schemas |
+| [04 Reliability](docs/learn/04-reliability.md) | `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data, idempotent writes |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

@@ -1,0 +1,203 @@
+# Code walkthrough: one job's journey
+
+Read this when you want to understand how the pieces fit, before reading any
+single file. It follows one job posting from "a company's job board" to
+"qualified, fit 83/100", naming every function on the way. Concepts are
+explained in [docs/learn/](learn/00-roadmap.md); decisions in
+[docs/decisions/](decisions/README.md).
+
+## 1. The 60-second version
+
+```mermaid
+flowchart LR
+    subgraph discover["discover graph (M1)"]
+        P[plan_sources] -- "Send x 115" --> F[fetch_source] --> C[collect] --> FIN1[finish]
+    end
+    subgraph triage["triage graph (M2)"]
+        S[select_jobs] --> R[apply_rules] -- "Send x 36" --> A[assess_fit] --> RV[review] -- "Send x 22" --> J[judge] --> FIN2[finish]
+    end
+    DB[(state/jobhunt.db)]
+    F -- "postings" --> DB
+    DB -- "jobs to triage" --> S
+    RV & J & FIN2 -- "verdicts" --> DB
+```
+
+- **discover** fetches ~115 public job boards and feeds **in parallel** and
+  saves ~19,400 postings.
+- **triage** cuts them down to a few dozen with **free rules first**, then
+  asks an **LLM for facts** about fit, lets **code** compute the verdict, and
+  asks a **second LLM (judge)** only about borderline cases.
+- The two graphs never call each other. **They share the database.** That
+  keeps each one replaceable, and that is why the CLI can run them separately.
+
+## 2. The layers
+
+| Layer | Where | What it owns |
+|---|---|---|
+| Interfaces | [cli.py](../src/jobhunt/cli.py), Studio via [langgraph.json](../langgraph.json) | parse options, build the run's context, stream progress, print results |
+| Graphs | [discover/](../src/jobhunt/discover/), [triage/](../src/jobhunt/triage/) | `state.py` (shapes), `nodes.py` (steps), `graph.py` (wiring and policies) |
+| Domain code | `discover/sources/`, `triage/rules.py`, `triage/verdict.py`, `triage/prompts.py` | plain Python with no LangGraph in it: fetchers, gates, scoring, prompts |
+| Core services | [core/](../src/jobhunt/core/) | settings, env isolation, models, budget, HTTP, databases, privacy |
+| Storage | `state/` (gitignored) | `jobhunt.db` (domain record), `http_cache.db`, `llm_cache.db` |
+
+Rule of thumb: **graph files decide the order of things; domain files decide
+what each thing does.** You can unit-test a gate or a fetcher without any graph.
+
+## 3. Dependency injection: how a node gets what it needs
+
+A node never imports a model, a database or an HTTP client. It asks the run's
+**context**:
+
+```python
+async def fetch_source(task, runtime: Runtime[AppContext]):
+    services = await get_services(runtime)   # settings, models, budget, jobs, triage
+    http = await get_http(runtime)           # the run's HTTP client
+```
+
+- [core/context.py](../src/jobhunt/core/context.py): `AppContext(mode, services, http)`
+  is declared as the graph's `context_schema`. The CLI passes one per run:
+  `graph.astream(inputs, context=AppContext(services=..., http=...))`.
+- [core/services.py](../src/jobhunt/core/services.py): `build_services()`
+  activates the project's own `.env`, loads settings, opens the databases and
+  builds the model registry and the budget.
+- Tests pass fake models and a fake network through the same context. Studio
+  passes no context, so `get_services` and `get_http` build defaults.
+
+## 4. Discover: from a job board to the database
+
+Command: `uv run jobhunt discover` → `cli.discover()`.
+
+1. **The CLI** opens `HttpClient.from_settings(...)` and streams
+   `discover.graph` with `max_concurrency=16`.
+2. **`plan_sources`** ([discover/nodes.py](../src/jobhunt/discover/nodes.py))
+   calls `registry.plan()`, which:
+   - syncs `data/boards.json` into the `boards` table (`JobsRepo.sync_curated`);
+   - adds the discovered boards that are still active;
+   - adds the 3 feeds;
+   - orders everything round-robin by ATS (`interleave`).
+
+   It returns `{"run_id", "round": 0, "sources": [...]}`.
+3. **`dispatch`** (a conditional edge) returns one `Send("fetch_source",
+   FetchTask)` per source. They all run in the same super-step.
+4. **`fetch_source`** handles one source:
+   - It calls `BOARD_FETCHERS["greenhouse"](http, "acme", opts)`
+     ([sources/boards.py](../src/jobhunt/discover/sources/boards.py)).
+   - That calls `get_json()`, which calls `HttpClient.get()`
+     ([core/http.py](../src/jobhunt/core/http.py)). `get()` checks the SQLite
+     cache, waits for that host's politeness gap, does the request, and maps
+     429/5xx to `TransientHTTPError`.
+   - The JSON is normalised into `Posting` dicts.
+   - `JobsRepo.upsert_postings()` ([core/jobs.py](../src/jobhunt/core/jobs.py))
+     writes `jobs` and `job_texts` with an idempotent
+     `INSERT ... ON CONFLICT ... RETURNING`.
+   - It returns **one small record**: `{"results": [{status, jobs_seen,
+     jobs_new, ...}]}`. Job text never enters graph state.
+5. **Failures:**
+   - 404 → caught in the node → `not_found` record.
+   - 429/5xx/timeout → `RetryPolicy` retries.
+   - Anything else, or retries exhausted → the `error_handler` `fetch_failed`
+     returns an `error` record and `goto="collect"`.
+6. **The `results` reducer** (`Annotated[list, operator.add]` in
+   [discover/state.py](../src/jobhunt/discover/state.py)) concatenates all the
+   records.
+7. **`collect`** runs once after every task (the super-step barrier):
+   - `JobsRepo.record_round()` writes `source_runs` (health) and updates board
+     failure streaks;
+   - `registry.find_candidates()` looks for links to unknown boards in the new
+     postings;
+   - it sets `round=1`, and `dispatch` fans out again over the candidates.
+8. **`finish`** builds the summary and writes `discover_runs`.
+
+## 5. Triage: from 19,400 postings to ~20
+
+Command: `uv run jobhunt triage` → `cli.triage()`. It compiles
+`triage.build()` with `cache=SqliteCache("state/llm_cache.db")`.
+
+1. **`select_jobs`** ([triage/nodes.py](../src/jobhunt/triage/nodes.py)):
+   - builds `GateConfig.from_settings()` ([triage/rules.py](../src/jobhunt/triage/rules.py)),
+     which compiles every regex once;
+   - loads the masked profile (`triage/profile.py`);
+   - computes the **verdict stamp**, `triage_version(settings, PROMPT_VERSION,
+     profile hash)`;
+   - asks `TriageStore.candidates()` ([core/triage_store.py](../src/jobhunt/core/triage_store.py))
+     for jobs never triaged, still pending, or decided under another stamp;
+   - runs `title_gate()` on each and saves the skipped ones.
+2. **`route_jd`**: SmartRecruiters and Breezy list jobs without descriptions,
+   so their jobs fan out to `fetch_jd`, which saves the text.
+3. **`apply_rules`** runs `_evaluate_batch()` in a worker thread:
+   - `gather_evidence()` (work mode, required years, keyword score), then
+     `gate()` (location, sponsorship, years, score floor, leadership, staffing);
+   - skip and needs_me verdicts are saved;
+   - jobs that pass are saved as `pending / awaiting_llm` and become `FitTask`s.
+4. **`route_fit`**, then **`assess_fit`** per job:
+   - **pure**: it reads the job and profile, calls the model, returns;
+   - `budget.atrack("fast")`, then
+     `achat("fast").with_structured_output(FitAssessment)` with
+     `fit_messages()` ([triage/prompts.py](../src/jobhunt/triage/prompts.py));
+   - `CachePolicy(fit_cache_key)` skips the call entirely when the same
+     question was asked before;
+   - `BudgetExceeded` is *raised*, so it is never cached, and `assess_failed`
+     records the job as `pending`.
+5. **`review`** turns each assessment into a verdict, in code:
+   - `fit_score()` and `llm_outcome()` ([triage/verdict.py](../src/jobhunt/triage/verdict.py))
+     give qualified, skipped or borderline;
+   - borderline jobs become `JudgeTask`s;
+   - the rest are saved (`TriageStore.update_llm`).
+6. **`route_judge`**, then **`judge`** per borderline job (role `judge`, same
+   `RUBRIC`, also cached); **`finish`** saves the judged verdicts and the summary.
+
+To see the result for one job: `uv run jobhunt show <id>` prints its rule
+evidence, each requirement with the profile evidence, and the judge's reasoning.
+
+## 6. Cross-cutting pieces
+
+| Concern | Code | One-line idea |
+|---|---|---|
+| Settings | [core/settings.py](../src/jobhunt/core/settings.py) | `config/*.toml` (public, neutral) merged with `data/*.toml` (private), validated by pydantic |
+| Own environment | [core/env.py](../src/jobhunt/core/env.py) | reads only the project's `.env`; inherited provider variables are removed |
+| Model roles | [core/models.py](../src/jobhunt/core/models.py) | nodes ask for `fast` / `smart` / `judge`; `init_chat_model("provider:model")` builds them |
+| Budget | [core/budget.py](../src/jobhunt/core/budget.py) | counts tokens with a LangChain callback, prices them per role, hard stop per day |
+| Privacy in git | [scripts/pii_guard.py](../scripts/pii_guard.py) | pre-commit: blocks `data/`, `state/`, `.env`, private values, real emails |
+| Privacy in traces | [core/tracing.py](../src/jobhunt/core/tracing.py) | LangSmith only through an anonymizer built from `data/private_values.txt` |
+| Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py) | the profile is minimised and masked before any LLM call |
+| Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
+
+## 7. How it is tested
+
+- **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
+  (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
+  (`RoutedFakeChatModel` answers by the job title in the prompt, because
+  parallel tasks call the model in no fixed order).
+- **Graph tests:** run the compiled graph end to end and assert verdicts,
+  database rows, cache hits and retry counts
+  ([test_discover_graph.py](../tests/test_discover_graph.py),
+  [test_triage_graph.py](../tests/test_triage_graph.py)).
+- **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
+  how LangGraph behaves (retries, error handlers, cache) before code depends
+  on it.
+- **Live:** `pytest -m live` makes one real call per model role and runs the
+  labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
+
+## 8. Where to change things
+
+| You want to... | Change | And then |
+|---|---|---|
+| add a job source | a function returning `list[Posting]` + one line in `BOARD_FETCHERS` / `FEED_FETCHERS` | a test like `test_sources.py` |
+| tune a gate | `data/preferences.toml` `[triage.gates]` | nothing: the verdict stamp changes, so the next triage re-checks everything (LLM answers from cache) |
+| change a threshold | `data/preferences.toml` `[triage.llm]` | same as above |
+| swap a model | `data/models.toml` `[roles.judge] model = "provider:model"` | `pytest -m live`, `jobhunt eval-triage` |
+| change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval-triage` before a real run |
+
+## 9. Suggested reading order
+
+1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
+   whole Graph API in 150 lines.
+2. [discover/graph.py](../src/jobhunt/discover/graph.py), then
+   [discover/nodes.py](../src/jobhunt/discover/nodes.py).
+3. [triage/graph.py](../src/jobhunt/triage/graph.py), then
+   [triage/nodes.py](../src/jobhunt/triage/nodes.py), then
+   [triage/prompts.py](../src/jobhunt/triage/prompts.py) and
+   [triage/verdict.py](../src/jobhunt/triage/verdict.py).
+4. [core/context.py](../src/jobhunt/core/context.py) and
+   [core/services.py](../src/jobhunt/core/services.py).
+5. Any test file next to what you just read.

@@ -67,6 +67,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 
 | Read | What you learn |
 |---|---|
+| [Code walkthrough](docs/walkthrough.md) | One job's journey through the code, function by function: start here |
 | [00 Roadmap](docs/learn/00-roadmap.md) | Milestones and which concept each one teaches |
 | [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |

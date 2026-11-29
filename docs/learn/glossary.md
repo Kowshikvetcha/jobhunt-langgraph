@@ -28,7 +28,11 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **RetryPolicy** | Per-node automatic retries with backoff; `retry_on` says which exceptions are worth retrying. An explicit `retry_on` replaces the default rule. (M1) |
 | **TimeoutPolicy** | Per-node time cap per attempt (`run_timeout`, or `idle_timeout` refreshed by progress). Raises `NodeTimeoutError`. (M1) |
 | **Error handler / `NodeError`** | `add_node(..., error_handler=fn)`: called once a node has failed for good, with the failed task's input and a `NodeError`; its update replaces the failed one. Runs as a hidden node with no edges. (M1) |
-| **CachePolicy** | Per-node result caching keyed on the node's input. (M2) |
+| **CachePolicy / cache backend** | `add_node(..., cache_policy=CachePolicy(key_func, ttl))` + `compile(cache=SqliteCache(...))`: a node whose key was seen before is skipped and its stored update replayed. Only safe for pure nodes; exceptions are never cached. (M2) |
+| **Custom reducer** | Any `(current, update) -> new` function in `Annotated[type, fn]`, e.g. `add_counts` that sums dicts per key. (M2) |
+| **Funnel** (this repo) | Cheapest filter first: title regex → other rules → LLM → judge, each stage seeing only what the previous one passed. (M2) |
+| **Prompt version** | A constant (`PROMPT_VERSION`) bumped whenever a prompt or schema changes; part of cache keys and verdict stamps so old answers are not reused. (M2) |
+| **Eval set** | A small labelled set of inputs with expected outputs, re-run after every prompt or model change (`jobhunt eval-triage`). (M2; LangSmith datasets in M10) |
 | **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver`). Enables pause/resume, crash recovery and time travel. (M3) |
 | **Thread** | One persisted execution history, identified by `thread_id`. Here: one per job application attempt. (M3) |
 | **Durability** | When checkpoints are written: `"exit"`, `"async"` or `"sync"`. (M3) |

@@ -65,4 +65,13 @@ def init_project(root: Path) -> InitReport:
         shutil.copyfile(boards_example, boards)
         report.created.append(rel(boards))
 
+    # data/profile.md: the facts the triage LLM judges fit against (M2).
+    profile = root / "data" / "profile.md"
+    profile_example = root / "samples" / "profile.example.md"
+    if profile.exists():
+        report.kept.append(rel(profile))
+    elif profile_example.exists():
+        shutil.copyfile(profile_example, profile)
+        report.created.append(rel(profile))
+
     return report

@@ -11,7 +11,7 @@ run, tests, a chapter in `docs/learn/`, and decision records in
 |---|---|---|---|
 | **M0** ✅ | Project setup, model roles, budget, privacy guards, a JD-summary graph with a judge loop | `StateGraph`, nodes, edges, conditional edges, loops, runtime context, structured output, LLM-as-judge, Studio, LangSmith | [01](01-langgraph-mental-model.md), [02](02-tooling.md) |
 | **M1** ✅ | **Discover** graph: fetch every ATS board and feed in parallel, record each source's health, find new boards | `Send` (map-reduce), reducers, `max_concurrency`, input/output schemas, `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data | [03](03-parallelism.md), [04](04-reliability.md) |
-| M2 | **Triage** graph: rules first, then LLM fit, judge on borderline cases | structured output at scale, routing, `max_concurrency`, `CachePolicy`, cost control | 05, 06 |
+| **M2** ✅ | **Triage** graph: rules first, then LLM fit (facts → code verdict), judge on borderline cases | structured output, three fan-outs with routing, custom reducers, `CachePolicy` + `SqliteCache`, budget as an exception, model roles, LLM-as-judge, a labelled eval set | [05](05-llm-nodes.md), [06](06-models-judges-cost.md) |
 | M3 | **Application thread** per job, paused for your review | checkpointers (`AsyncSqliteSaver`), threads, durability, time travel, `interrupt()` / `Command(resume=)` | 07, 08 |
 | M4 | **Answer bank** for screening questions | the `Store` (long-term memory) with embeddings, subgraphs, batched interrupts | 09, 10 |
 | M5 | **Tailor** subgraph: rewrite + fact-check loop, PDF | evaluator-optimizer pattern | 11 |

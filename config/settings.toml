@@ -45,3 +45,56 @@ reject_retry_days = 30
 # SmartRecruiters boards with more than 300 postings are read for this country
 # only (ISO code such as "in"). Empty: read the first 500 postings of any country.
 large_board_country = ""
+
+# ---------------------------------------------------------------------------
+# Triage (M2). Rules first (free, deterministic), then an LLM fit assessment
+# for the jobs that pass, then a judge for borderline scores (ADR-014).
+# These defaults are deliberately generic; put your real values in
+# data/preferences.toml under the same headings.
+# ---------------------------------------------------------------------------
+[triage.gates]
+# Title gates: lists of regular-expression fragments, OR-ed, case-insensitive.
+title_include = ["engineer", "developer", "scientist", "analyst"]
+title_exclude = ['\bintern(ship)?\b', '\btrainee\b', '\bsales\b']
+# Titles implying more scope than an individual contributor: sent to you (needs_me).
+title_leadership = ['\b(lead|principal|staff|manager|head|director)\b']
+# Your years of experience: postings that require more are skipped. 0 = no gate.
+max_years = 0
+# true: on-site/hybrid roles pass only inside onsite_ok_places.
+remote_required = false
+# Your country (names as written in postings) and its cities/regions. When
+# home_names is empty, all location/country/sponsorship gates are off.
+home_names = []
+home_places = []
+remote_words = ["remote", "anywhere", "worldwide", "global"]
+onsite_ok_places = []
+# Extra regex fragments that mark a location as foreign (cities, US states, ...).
+foreign_place_patterns = []
+# A posting with no work-mode statement and a city in your country:
+# "presume_onsite" (skip unless the city is in onsite_ok_places) or "escalate".
+workmode_default = "presume_onsite"
+# Staffing/consulting employers (regex fragments matched at the start of the
+# company name) and what to do with them: allow | skip | needs_me.
+staffing_patterns = []
+services_policy = "allow"
+# Keyword stack score: score_base + matched weights, clamped to 0..10.
+score_base = 3.0
+# Skip below this score before any LLM call. 0 = off (every job reaches the LLM).
+min_stack_score = 0.0
+
+[triage.gates.weights]
+# "term" = weight. Whole-word, presence-only. Example: python = 0.4
+
+[triage.gates.negative_weights]
+# A stack you do not want lowers the score. Example: cobol = -2.0
+
+[triage.llm]
+# LLM fit assessment for jobs that pass the gates (role "fast"), judge for
+# borderline scores (role "judge"). The verdict is computed in code (ADR-014).
+enabled = true
+qualify_at = 70      # fit score >= qualify_at: qualified
+skip_below = 45      # fit score < skip_below: skipped; in between: the judge decides
+judge_borderline = true
+max_jd_chars = 6000  # job description is trimmed to its requirements section
+max_concurrency = 8
+cache_days = 30      # LLM results are cached (state/llm_cache.db) for this long

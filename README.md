@@ -8,11 +8,12 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 1 (discover).** Foundations (M0) and the discover graph
-> are done: it fetches every configured ATS board and remote feed in parallel
-> (~115 sources, ~19,000 postings in under 40 s), records each source's health,
-> and finds new boards. Later milestones build triage, applying and tracking.
-> See the [roadmap](docs/learn/00-roadmap.md).
+> **Status: Milestone 2 (triage).** Discover fetches every configured ATS board
+> and remote feed in parallel (~115 sources, ~19,000 postings in under 40 s).
+> Triage narrows them with rules, then an LLM fit assessment and a judge for
+> borderline cases (a full run: ~19,400 jobs → 36 LLM calls → ~20 qualified,
+> ~$0.25; re-runs come from a cache). Later milestones build applying and
+> tracking. See the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -43,15 +44,20 @@ Python, and reads only its own `.env` ([ADR-004](docs/decisions/ADR-004-own-envi
 
 ```powershell
 uv sync                                  # creates .venv on uv-managed CPython 3.12
-uv run jobhunt init                      # creates data/, state/, .env, private_values.txt, boards.json
+uv run jobhunt init                      # creates data/, state/, .env and the data/ templates
 #   then: put OPENAI_API_KEY in .env, list your private values in data/private_values.txt,
-#   and the job boards you follow in data/boards.json
+#   the job boards you follow in data/boards.json, your experience in data/profile.md,
+#   and your gate settings in data/preferences.toml ([triage.gates], see config/settings.toml)
 uv run pre-commit install                # blocks personal data from commits
 uv run jobhunt doctor                    # checks Python, .env, models, storage, boards, privacy
 uv run jobhunt hello                     # runs the first learning graph
 uv run jobhunt discover                  # fetches every board and feed in parallel (M1)
 uv run jobhunt jobs --new                # postings first seen in the last run
 uv run jobhunt boards                    # each board's last result and failure streak
+uv run jobhunt triage                    # rules, then LLM fit, then a judge (M2)
+uv run jobhunt jobs --status qualified   # best fit first
+uv run jobhunt show <job id>             # why: requirements, evidence, judge
+uv run jobhunt eval-triage               # labelled sample set (~$0.01)
 uv run pytest                            # offline tests (fake models)
 uv run pytest -m live                    # one real call per model role
 uv run langgraph dev                     # LangGraph Studio for the graphs in langgraph.json
@@ -66,6 +72,8 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |
 | [03 Parallelism](docs/learn/03-parallelism.md) | `Send` fan-out, reducers, map-reduce, `max_concurrency`, input/output schemas |
 | [04 Reliability](docs/learn/04-reliability.md) | `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data, idempotent writes |
+| [05 LLM nodes](docs/learn/05-llm-nodes.md) | rules-first funnel, structured output as facts, code verdicts, a judge, prompt iteration with an eval set |
+| [06 Models, judges, cost](docs/learn/06-models-judges-cost.md) | model roles, `CachePolicy` + `SqliteCache`, budget as an exception, retries vs SDK retries |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

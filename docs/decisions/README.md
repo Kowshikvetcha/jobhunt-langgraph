@@ -19,3 +19,7 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [011](ADR-011-postings-out-of-state.md) | **Postings go straight to the DB** in the map step; state carries counts; JD text in its own table | M1 |
 | [012](ADR-012-fan-out-failures.md) | **Fan-out failures**: expected → data, transient → `RetryPolicy`, rest → `error_handler` | M1 |
 | [013](ADR-013-board-registry.md) | **Board registry**: curated file + discovered boards in the DB, verified by ≥ 1 posting | M1 |
+| [014](ADR-014-rules-first-llm-facts.md) | **Triage funnel**: rules first; the LLM extracts facts, code decides; judge only for borderline | M2 |
+| [015](ADR-015-llm-cache.md) | **LLM cache** via `CachePolicy` + `SqliteCache`; pure LLM nodes; failures raised, never cached | M2 |
+| [016](ADR-016-profile-minimisation.md) | **The LLM sees a minimised, masked profile** (`data/profile.md`) | M2 |
+| [017](ADR-017-home-country-gates.md) | **Configurable home country** for the gates; personal tuning in `data/preferences.toml` | M2 |

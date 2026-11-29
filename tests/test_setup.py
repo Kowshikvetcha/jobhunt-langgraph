@@ -27,6 +27,7 @@ def test_init_creates_folders_and_starter_files(tmp_path: Path):
         ".env",
         "data/private_values.txt",
         "data/boards.json",
+        "data/profile.md",
     }
     # the boards template is valid and every listed ATS is supported
     from jobhunt.discover.registry import load_boards_file

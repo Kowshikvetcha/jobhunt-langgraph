@@ -1,7 +1,7 @@
 """The `jobhunt` command line (Typer + Rich).
 
 M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
-Later milestones add triage, apply, pending, approve, ...
+M2: triage, jobs --status, show.  Later milestones add apply, pending, approve, ...
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ console = Console()
 DIAGRAM_GRAPHS = {
     "jd_summary": "jobhunt.playground.jd_summary:graph",
     "discover": "jobhunt.discover.graph:graph",
+    "triage": "jobhunt.triage.graph:graph",
 }
 
 STATUS_STYLE = {"ok": "green", "empty": "dim", "not_found": "yellow", "error": "red"}
@@ -141,6 +142,22 @@ def doctor() -> None:
         table.add_row("job boards", _status(n > 0 or None), detail)
     except BoardsFileError as exc:
         table.add_row("job boards", _status(False), str(exc))
+
+    # --- profile for the triage LLM (M2) ---
+    from jobhunt.triage.profile import ProfileMissing, load_fit_profile
+
+    try:
+        profile = load_fit_profile(s)
+        table.add_row(
+            "profile (triage)",
+            _status(True),
+            f"data/profile.md, {len(profile.text)} chars after masking "
+            f"({profile.text.count('[redacted]')} values redacted)",
+        )
+    except ProfileMissing:
+        table.add_row(
+            "profile (triage)", _status(None), "data/profile.md missing: run `uv run jobhunt init`"
+        )
 
     # --- budget ---
     spent = services.budget.spent_today()
@@ -319,13 +336,167 @@ def discover(
         console.print("[dim]Board health over time: `uv run jobhunt boards`[/]")
 
 
+VERDICT_STYLE = {
+    "qualified": "green",
+    "needs_me": "yellow",
+    "skipped": "dim",
+    "pending": "cyan",
+}
+
+
+@app.command()
+def triage(
+    limit: Annotated[int, typer.Option(help="Look at no more than N jobs (newest first).")] = 0,
+    llm: Annotated[bool, typer.Option(help="Use the LLM fit assessment and judge.")] = True,
+    retriage: Annotated[
+        bool, typer.Option(help="Re-check jobs already decided under the same settings.")
+    ] = False,
+    job: Annotated[list[str] | None, typer.Option(help="Only this job id (repeatable).")] = None,
+) -> None:
+    """Rules, then LLM fit, then a judge for borderline jobs (M2)."""
+    from langgraph.cache.sqlite import SqliteCache
+
+    from jobhunt.core.context import AppContext
+    from jobhunt.core.http import HttpClient
+    from jobhunt.core.tracing import traced
+    from jobhunt.triage.graph import build
+    from jobhunt.triage.profile import ProfileMissing
+
+    services = default_services()
+    s = services.settings
+    s.paths.state.mkdir(parents=True, exist_ok=True)
+    # LEARN: the cache backend is given at compile time. SqliteCache persists
+    # across runs, so a re-run (or a run after a crash) never pays twice.
+    graph = build(cache_days=s.triage.llm.cache_days).compile(
+        cache=SqliteCache(path=str(s.paths.llm_cache_db)), name="triage"
+    )
+    inputs: dict = {"limit": limit, "llm": llm, "retriage": retriage}
+    if job:
+        inputs["job_ids"] = job
+
+    async def run() -> dict:
+        summary: dict = {}
+        assessed = 0
+        total = 0
+        async with HttpClient.from_settings(s) as http:
+            async for chunk in graph.astream(
+                inputs,
+                context=AppContext(services=services, http=http),
+                config={"max_concurrency": s.triage.llm.max_concurrency},
+                stream_mode="updates",
+            ):
+                for node, update in chunk.items():
+                    update = update or {}
+                    if node == "select_jobs":
+                        c = update["counts"]
+                        console.print(
+                            f"{c['considered']} jobs to triage: {c['skipped']} skipped by title, "
+                            f"{len(update['title_passed'])} to check further"
+                            + (
+                                f", {len(update['need_jd'])} descriptions to fetch"
+                                if update["need_jd"]
+                                else ""
+                            )
+                        )
+                    elif node == "apply_rules":
+                        c = update["counts"]
+                        total = c["llm_candidates"]
+                        console.print(
+                            f"rules: {c.get('skipped', 0)} skipped, "
+                            f"{c.get('needs_me', 0)} for you to decide, "
+                            f"{c.get('qualified', 0)} qualified"
+                            + (f"; {total} passed every rule -> LLM fit" if total else "")
+                        )
+                    elif node.endswith("assess_fit"):
+                        assessed += 1
+                        if assessed % 10 == 0 or assessed == total:
+                            console.print(f"  assessed {assessed}/{total}")
+                    elif node == "review" and update.get("borderline"):
+                        n = len(update["borderline"])
+                        console.print(f"{n} borderline -> judge")
+                    elif node == "finish":
+                        summary = update["summary"]
+        return summary
+
+    try:
+        with traced(s, tags=["triage"]):
+            summary = asyncio.run(run())
+    except ProfileMissing as exc:
+        console.print(f"[red]No profile:[/] {exc}")
+        raise typer.Exit(1) from exc
+
+    console.print(
+        f"\n[bold]{summary['considered']} jobs[/]: "
+        f"[green]{summary['qualified']} qualified[/], "
+        f"[yellow]{summary['needs_me']} for you[/], {summary['skipped']} skipped, "
+        f"[cyan]{summary['pending']} pending[/]. "
+        f"LLM: {summary['assessed']} assessed, {summary['judged']} judged, "
+        f"${summary['spent_usd']:.4f}."
+    )
+    if summary["pending"]:
+        console.print("[cyan]Pending jobs (budget or LLM errors) are retried on the next run.[/]")
+    console.print(
+        "[dim]Lists: `uv run jobhunt jobs --status qualified` · "
+        "details: `uv run jobhunt show <job id>`[/]"
+    )
+
+
+@app.command("eval-triage")
+def eval_triage() -> None:
+    """Run the LLM stage on the labelled sample postings (real calls, ~$0.02)."""
+    from jobhunt.triage.evaluation import evaluate, load_cases, sample_profile
+
+    services = default_services()
+    samples = services.settings.paths.samples
+    rows = asyncio.run(
+        evaluate(
+            services,
+            load_cases(samples / "triage_eval.jsonl"),
+            sample_profile(samples / "profile.example.md"),
+        )
+    )
+    table = Table("case", "title", "label", "verdict", "fit", "judged", "ok",
+                  title="triage eval (fictional profile)")  # fmt: skip
+    for r in rows:
+        ok = "[green]yes[/]" if r.correct else "[red]NO[/]"
+        table.add_row(
+            r.id, r.title, r.label, r.verdict, str(r.score), "yes" if r.judged else "", ok
+        )
+    console.print(table)
+    labelled = [r for r in rows if r.label != "either"]
+    console.print(f"{sum(r.correct for r in labelled)}/{len(labelled)} labelled cases correct")
+
+
 @app.command()
 def jobs(
     limit: Annotated[int, typer.Option(help="How many to show.")] = 20,
     new: Annotated[bool, typer.Option(help="Only jobs first seen in the last run.")] = False,
+    status: Annotated[
+        str | None,
+        typer.Option(help="Triage verdict: qualified, needs_me, skipped or pending."),
+    ] = None,
 ) -> None:
-    """List the most recently discovered jobs."""
-    repo = default_services().jobs
+    """List discovered jobs, or jobs with a given triage verdict."""
+    services = default_services()
+    if status:
+        table = Table("fit", "score", "verdict", "reason", "company", "title", "location", "id")
+        for j in services.triage.listing(status, limit):
+            style = VERDICT_STYLE.get(j["verdict"], "white")
+            table.add_row(
+                "-" if j["fit_score"] is None else str(j["fit_score"]),
+                "-" if j["stack_score"] is None else f"{j['stack_score']:.1f}",
+                f"[{style}]{j['verdict']}[/]",
+                j["reason_code"],
+                j["company"],
+                j["title"],
+                j["location"],
+                j["job_id"],
+            )
+        console.print(table)
+        counts = services.triage.counts()
+        console.print(" · ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        return
+    repo = services.jobs
     run_id = None
     if new and (last := repo.last_run()):
         run_id = last["run_id"]
@@ -334,6 +505,53 @@ def jobs(
         table.add_row(j["first_seen"][:10], j["source"], j["company"], j["title"], j["location"])
     console.print(table)
     console.print(f"{repo.count_jobs()} jobs in the database")
+
+
+@app.command()
+def show(job_id: Annotated[str, typer.Argument(help="A job id from `jobhunt jobs`.")]) -> None:
+    """Everything triage decided about one job, with its evidence."""
+    t = default_services().triage.get(job_id)
+    if not t:
+        console.print(f"[red]No triage record for {job_id}[/] (run `uv run jobhunt triage`)")
+        raise typer.Exit(1)
+    style = VERDICT_STYLE.get(t["verdict"], "white")
+    console.print(f"[bold]{t['title']}[/] — {t['company']} ({t['location'] or '?'})")
+    console.print(t["url"], highlight=False)
+    console.print(
+        f"verdict [{style}]{t['verdict']}[/] ({t['reason_code']}, stage {t['stage']})"
+        + (f", fit {t['fit_score']}/100" if t["fit_score"] is not None else "")
+    )
+    for reason in t.get("reasons") or []:
+        console.print(f"  - {reason}", highlight=False)
+    if t["work_mode"]:
+        console.print(
+            f"work mode: {t['work_mode']} ({(t['work_evidence'] or '')[:120]})", highlight=False
+        )
+    if t["years_min"]:
+        console.print(f"years: {t['years_min']}-{t['years_max']} ({t['year_evidence'][:100]})")
+    if t["stack_score"] is not None:
+        terms = ", ".join(f"{k} {v:+g}" for k, v in (t.get("stack_terms") or {}).items())
+        console.print(f"keyword score: {t['stack_score']} ({terms or 'no terms matched'})")
+    if fit := t.get("fit"):
+        console.print(
+            f"\n[bold]LLM fit[/] ({(t.get('models') or {}).get('fit', '?')}): {fit['summary']}"
+        )
+        table = Table("requirement", "importance", "met", "evidence")
+        for r in fit["requirements"]:
+            met_style = {"yes": "green", "partial": "yellow", "no": "red"}[r["met"]]
+            table.add_row(r["text"], r["importance"], f"[{met_style}]{r['met']}[/]", r["evidence"])
+        console.print(table)
+        if fit["dealbreakers"]:
+            console.print(f"[red]dealbreakers:[/] {'; '.join(fit['dealbreakers'])}")
+        console.print(f"rationale: {fit['rationale']}", highlight=False)
+    if jv := t.get("judge"):
+        console.print(
+            f"\n[bold]judge[/] ({(t.get('models') or {}).get('judge', '?')}): "
+            f"{jv['recommended']} — {jv['reason']}",
+            highlight=False,
+        )
+        for c in jv["corrections"]:
+            console.print(f"  correction: {c}", highlight=False)
 
 
 @app.command()

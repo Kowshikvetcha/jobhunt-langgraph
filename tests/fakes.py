@@ -15,8 +15,9 @@ import itertools
 from typing import Any
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage
-from pydantic import BaseModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import BaseModel, Field
 
 _ids = itertools.count(1)
 
@@ -62,3 +63,24 @@ def fake_model(*messages: AIMessage | str) -> FakeToolChatModel:
     # disable_streaming: LangGraph may stream model output when a streaming
     # callback is attached; the fake's streaming path would drop tool calls.
     return FakeToolChatModel(messages=iter(messages), disable_streaming=True)
+
+
+class RoutedFakeChatModel(FakeToolChatModel):
+    """Answers by content, not by order: the first route whose key appears in the
+    last message wins. Parallel tasks (Send) call a model in no fixed order, so
+    a queue of answers would hand job A's answer to job B."""
+
+    routes: dict[str, Any] = Field(default_factory=dict)
+    calls: list[str] = Field(default_factory=list)
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        text = str(messages[-1].content)
+        for key, answer in self.routes.items():
+            if key in text:
+                self.calls.append(key)
+                return ChatResult(generations=[ChatGeneration(message=answer.model_copy())])
+        raise ValueError(f"RoutedFakeChatModel: no route matches {text[:120]!r}")
+
+
+def routed_model(routes: dict[str, AIMessage]) -> RoutedFakeChatModel:
+    return RoutedFakeChatModel(messages=iter([]), routes=routes, disable_streaming=True)

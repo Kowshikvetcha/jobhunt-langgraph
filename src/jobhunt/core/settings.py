@@ -13,9 +13,9 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def project_root() -> Path:
@@ -75,6 +75,58 @@ class DiscoverSettings(BaseModel):
     large_board_country: str = ""
 
 
+class TriageGates(BaseModel):
+    """Deterministic gates (ported from the old jh/rules.py). Lists of regex
+    fragments are OR-ed; place lists are plain words. Empty usually means "off"."""
+
+    title_include: list[str] = Field(
+        default_factory=lambda: ["engineer", "developer", "scientist", "analyst"]
+    )
+    title_exclude: list[str] = Field(
+        default_factory=lambda: [r"\bintern(ship)?\b", r"\btrainee\b", r"\bsales\b"]
+    )
+    title_leadership: list[str] = Field(
+        default_factory=lambda: [r"\b(lead|principal|staff|manager|head|director)\b"]
+    )
+    max_years: int = Field(0, ge=0)  # your years of experience; 0 = no years gate
+    remote_required: bool = False  # True: on-site/hybrid only inside onsite_ok_places
+    home_names: list[str] = Field(default_factory=list)  # e.g. ["india"]; [] = no country gates
+    home_places: list[str] = Field(default_factory=list)  # cities/regions of your country
+    remote_words: list[str] = Field(
+        default_factory=lambda: ["remote", "anywhere", "worldwide", "global"]
+    )
+    onsite_ok_places: list[str] = Field(default_factory=list)  # where on-site is fine
+    foreign_place_patterns: list[str] = Field(default_factory=list)  # regex fragments
+    workmode_default: Literal["presume_onsite", "escalate"] = "presume_onsite"
+    staffing_patterns: list[str] = Field(default_factory=list)  # company-name regex fragments
+    services_policy: Literal["allow", "skip", "needs_me"] = "allow"
+    score_base: float = 3.0
+    min_stack_score: float = 0.0  # skip below this keyword score (0 = off)
+    weights: dict[str, float] = Field(default_factory=dict)
+    negative_weights: dict[str, float] = Field(default_factory=dict)
+
+
+class TriageLLM(BaseModel):
+    enabled: bool = True
+    qualify_at: int = Field(70, ge=0, le=100)  # fit score >= this: qualified
+    skip_below: int = Field(45, ge=0, le=100)  # fit score < this: skipped; between: judge
+    judge_borderline: bool = True
+    max_jd_chars: int = Field(6000, ge=500)
+    max_concurrency: int = Field(8, ge=1)
+    cache_days: int = Field(30, ge=0)
+
+    @model_validator(mode="after")
+    def _band(self) -> TriageLLM:
+        if self.skip_below > self.qualify_at:
+            raise ValueError("triage.llm: skip_below must be <= qualify_at")
+        return self
+
+
+class TriageSettings(BaseModel):
+    gates: TriageGates = TriageGates()
+    llm: TriageLLM = TriageLLM()
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -108,6 +160,14 @@ class Paths(BaseModel):
     def boards_file(self) -> Path:
         return self.data / "boards.json"
 
+    @property
+    def profile(self) -> Path:
+        return self.data / "profile.md"
+
+    @property
+    def llm_cache_db(self) -> Path:
+        return self.state / "llm_cache.db"
+
 
 class AppSettings(BaseModel):
     paths: Paths
@@ -116,6 +176,7 @@ class AppSettings(BaseModel):
     tracing: TracingSettings = TracingSettings()
     http: HttpSettings = HttpSettings()
     discover: DiscoverSettings = DiscoverSettings()
+    triage: TriageSettings = TriageSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

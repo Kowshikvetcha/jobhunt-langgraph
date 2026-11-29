@@ -44,6 +44,15 @@ class JobsRepo:
         # (submit attempts, M6) use a connection with the default FULL.
         conn.execute("PRAGMA synchronous=NORMAL")
 
+    @property
+    def conn(self) -> sqlite3.Connection:
+        return self._conn
+
+    @property
+    def lock(self) -> threading.Lock:
+        """Other stores on this connection (TriageStore) must share this lock."""
+        return self._lock
+
     # ------------------------------------------------------------------ runs
     def start_run(self, run_id: str) -> None:
         with self._lock, self._conn:

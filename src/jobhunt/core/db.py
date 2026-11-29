@@ -101,6 +101,40 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (run_id, source_id)
     );
     """,
+    # 3 — M2: triage verdicts (one row per job: the latest decision and its evidence)
+    """
+    CREATE TABLE triage (
+        job_id        TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        run_id        TEXT NOT NULL,
+        rules_version TEXT NOT NULL,      -- hash of the [triage] settings used
+        stage         TEXT NOT NULL CHECK (stage IN ('rules', 'llm', 'judge')),
+        verdict       TEXT NOT NULL
+                      CHECK (verdict IN ('qualified', 'needs_me', 'skipped', 'pending')),
+        reason_code   TEXT NOT NULL,
+        reasons       TEXT NOT NULL DEFAULT '[]',  -- JSON list of evidence strings
+        work_mode     TEXT,
+        work_evidence TEXT,
+        years_min     INTEGER,
+        years_max     INTEGER,
+        year_evidence TEXT,
+        stack_score   REAL,
+        stack_terms   TEXT,               -- JSON {term: weight}
+        fit_score     INTEGER,            -- 0..100, computed from the LLM assessment
+        fit           TEXT,               -- JSON FitAssessment
+        judge         TEXT,               -- JSON JudgeVerdict (borderline jobs only)
+        models        TEXT,               -- JSON {"fit": "...", "judge": "..."}
+        updated_at    TEXT NOT NULL
+    );
+    CREATE INDEX triage_verdict ON triage(verdict, fit_score);
+    CREATE INDEX triage_version ON triage(rules_version);
+
+    CREATE TABLE triage_runs (
+        run_id      TEXT PRIMARY KEY,
+        started_at  TEXT NOT NULL,
+        finished_at TEXT,
+        summary     TEXT
+    );
+    """,
 ]
 
 

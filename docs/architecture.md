@@ -9,7 +9,7 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 |---|---|---|---|
 | `jd_summary` (playground) | none | Learning graph: summarize a JD, judge loop | ✅ M0 |
 | `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions | ✅ M1 |
-| `triage` | one per run | Rule gates → LLM fit (structured) → judge on borderline → verdict | M2 |
+| `triage` | none (one-shot run) | Title gate → rule gates → LLM fit facts (cached) → code verdict → judge on borderline (cached); verdicts in `triage` | ✅ M2 |
 | `application` | **one per job attempt** (`job:<id>:<n>`) | review → tailor ∥ answers → prepare (dry run) → **approve** → submit + confirm → record | M3–M7 |
 | `tailor` (subgraph) | in application | rewrite → judge fact-check → loop ≤ 2 → PDF | M5 |
 | `answers` (subgraph) | in application | rules → answer bank (Store) → LLM proposal → judge → one batched question to you | M4 |
@@ -45,6 +45,7 @@ flowchart TB
     subgraph Storage["state/ (SQLite)"]
         DOM[(jobhunt.db - domain)]
         HC[(http_cache.db - M1)]
+        LC[(llm_cache.db - M2)]
         CK[(checkpoints.db - M3)]
         ST[(store.db - M4)]
     end
@@ -57,6 +58,7 @@ flowchart TB
     JOB --> DOM
     HTTP --> HC
     G -.-> CK & ST
+    G --> LC
 ```
 
 ## Domain tables (state/jobhunt.db)
@@ -69,6 +71,8 @@ flowchart TB
 | `boards` | curated + discovered ATS boards, status, last result, failure streak (ADR-013) | M1 |
 | `discover_runs` | one row per discover run, with its summary | M1 |
 | `source_runs` | per-source health: one row per source per run (ADR-012) | M1 |
+| `triage` | one row per job: verdict, reason, rule evidence, fit score, LLM assessment, judge (ADR-014) | M2 |
+| `triage_runs` | one row per triage run, with its summary | M2 |
 
 ## Where things live
 
@@ -80,6 +84,7 @@ flowchart TB
 | `state/` (gitignored) | SQLite databases and generated artifacts |
 | `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII |
 | `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction) |
+| `src/jobhunt/triage/` | triage graph: `rules.py` (ported gates), `prompts.py`, `verdict.py`, `profile.py`, `evaluation.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
 | `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |
 | `docs/learn/` | concept chapters; `docs/decisions/` ADRs; `docs/graphs/` generated diagrams |

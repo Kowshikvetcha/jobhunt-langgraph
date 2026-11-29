@@ -18,10 +18,11 @@ class InitReport:
 
 
 def _private_values_template(example: Path) -> str:
-    """The example file's comment header only — no sample values to delete later."""
+    """The example file's comments and blank lines (its sections and fill-in
+    guide); any uncommented value line is dropped, so nothing needs deleting."""
     text = example.read_text(encoding="utf-8")
-    lines = [line for line in text.splitlines() if line.startswith("#")]
-    return "\n".join(lines) + "\n# Add your values below this line:\n"
+    lines = [line for line in text.splitlines() if not line.strip() or line.startswith("#")]
+    return "\n".join(lines) + "\n"
 
 
 def init_project(root: Path) -> InitReport:

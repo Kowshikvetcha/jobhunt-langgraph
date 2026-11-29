@@ -32,6 +32,39 @@ def test_phone_matches_with_any_separators():
     assert pats[0].search("call (1) 5550100")
 
 
+def test_phone_with_country_code_also_matches_without_it():
+    # A fictional (Ofcom drama-range) number, listed with its country code.
+    pats = literal_patterns(["+44 20 7946 0958"])
+    assert pats[0].search("tel 2079460958")  # bare national number
+    assert pats[0].search("tel 020-7946-0958")  # trunk 0 + dashes
+    assert pats[0].search("tel +44 (20) 7946 0958")  # as listed
+    assert "7946" not in mask("Mobile: 207 946 0958", pats)
+
+
+TRICKY = [
+    "+44 20 7946 0958",  # phone with country code
+    "12,00,000",  # Indian digit grouping
+    "1,200,000",  # international grouping
+    "31/01/1990",  # date with slashes
+    "12 LPA",
+    "$60,000",
+    "Doe, Jane",
+    "A1B2C3D4E5F6G",  # letters between digits
+]
+
+
+def test_every_value_matches_itself():
+    for value, pat in zip(TRICKY, literal_patterns(TRICKY), strict=True):
+        assert pat.search(f"x {value} y"), value
+        assert value.lower() not in mask(f"x {value} y", [pat]).lower(), value
+
+
+def test_salary_matches_every_grouping():
+    pat = literal_patterns(["1200000"])[0]
+    for written in ("12,00,000", "1,200,000", "12 00 000", "1200000"):
+        assert pat.search(f"CTC {written} INR"), written
+
+
 def test_mask_replaces_values_and_emails():
     text = "Jane Q. Example, JANE.PRIVATE@EXAMPLE.COM, phone 15550100, other a@example.org"
     out = mask(text, literal_patterns(VALUES))

@@ -25,12 +25,15 @@ Option 2:
 - `samples/` holds a synthetic profile/JD for tests, demos and Studio.
 - `scripts/pii_guard.py` runs as a pre-commit hook: it rejects staged files under
   `data/`/`state/`, `.env*` (except `.env.example`), any value listed in
-  `data/private_values.txt` (phone numbers matched with any separators), and
+  `data/private_values.txt` (numbers of 7+ digits, such as phones, salaries and
+  dates, match whatever separators are used; phones match on their last 10
+  digits, so a number listed with its country code is also caught without it), and
   e-mail addresses outside `example.com/.org/.net`. It never prints the value.
 - Code ported from the old repo is scrubbed of personal facts as it is ported.
 
 ## Consequences
-- The guard is only as good as `data/private_values.txt`: fill it in.
+- The guard is only as good as `data/private_values.txt`: fill it in. The
+  sections and rules are in `samples/private_values.example.txt`.
 - `git commit --no-verify` bypasses hooks — don't.
 - Tests run in a throwaway project home and never read `data/`.
 

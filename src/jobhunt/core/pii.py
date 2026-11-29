@@ -31,15 +31,32 @@ def load_private_values(path: Path) -> list[str]:
     return sorted(set(values), key=len, reverse=True)
 
 
+NATIONAL_DIGITS = 10
+# Between two digits of a number: up to 3 non-letter, non-digit characters, so
+# "98765 43210", "(987) 654-3210", "18,00,000", "1,800,000" and "31/01/1990"
+# all match the same digit sequence.
+DIGIT_GAP = r"[^\w\n]{0,3}"
+
+
 def literal_patterns(values: Iterable[str]) -> list[re.Pattern[str]]:
-    """Case-insensitive patterns; for phone-like values, tolerate spaces/dashes between digits."""
+    """Case-insensitive patterns; numbers match whatever separators are used.
+
+    Invariant (tested): every value's pattern matches the value itself.
+    """
     patterns = []
     for value in values:
         digits = re.sub(r"\D", "", value)
         if len(digits) >= 7 and len(digits) >= len(value.replace(" ", "")) - 3:
-            # phone-ish: match the digit sequence with optional separators
-            body = r"[\s\-().]*".join(re.escape(d) for d in digits)
-            patterns.append(re.compile(body))
+            # number-like (phone, salary, date): match the digit sequence with
+            # any separators. A phone listed with its country code ("+91 ...",
+            # 12 digits) is often written without it, so match on the last 10
+            # digits: that catches both spellings (and a leading trunk "0").
+            if len(digits) > NATIONAL_DIGITS:
+                digits = digits[-NATIONAL_DIGITS:]
+            pattern = re.compile(DIGIT_GAP.join(re.escape(d) for d in digits))
+            if not pattern.search(value):  # e.g. letters between the digits
+                pattern = re.compile(f"{pattern.pattern}|{re.escape(value)}", re.IGNORECASE)
+            patterns.append(pattern)
         else:
             patterns.append(re.compile(re.escape(value), re.IGNORECASE))
     return patterns

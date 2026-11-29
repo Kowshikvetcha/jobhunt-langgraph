@@ -23,8 +23,10 @@ def test_init_creates_folders_and_starter_files(tmp_path: Path):
 
     assert set(report.created) == {"data/", "state/", ".env", "data/private_values.txt"}
     assert (root / ".env").read_text() == (root / ".env.example").read_text()
-    # the template keeps the instructions but ships no sample values
-    assert load_private_values(root / "data" / "private_values.txt") == []
+    # the template keeps the instructions and sections but ships no sample values
+    values_file = root / "data" / "private_values.txt"
+    assert load_private_values(values_file) == []
+    assert "# ---- Phone numbers" in values_file.read_text(encoding="utf-8")
 
 
 def test_init_never_overwrites(tmp_path: Path):

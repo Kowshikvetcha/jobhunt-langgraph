@@ -1,12 +1,65 @@
-# data/private_values.txt (gitignored; created by `jobhunt init`).
-# List one private literal per line: your full name, email addresses, phone numbers (each format you use),
-# street address, salary figures, account IDs.
+# data/private_values.txt: personal values that must never leave this machine.
+# Gitignored. `uv run jobhunt init` creates it from samples/private_values.example.txt.
 #
 # Two things read this file:
-#   1. scripts/pii_guard.py (pre-commit): blocks any commit containing a value.
-#   2. jobhunt.core.tracing: masks these values in LangSmith traces.
+#   1. scripts/pii_guard.py (pre-commit) refuses any commit containing a value.
+#   2. jobhunt.core.tracing replaces the values with <private> in LangSmith traces.
 #
-# Lines starting with # and values shorter than 4 characters are ignored.
-Jane Q. Example
-jane.example@example.com
-+1 555 0100
+# RULES
+#   - One value per line, written exactly as it could appear in text.
+#   - No labels: write the number itself, not "Phone: <number>"
+#     (a label would become part of the value).
+#   - Case does not matter. Lines starting with # are ignored, and so are
+#     values shorter than 4 characters.
+#   - Numbers of 7+ digits (phones, salaries, dates) match whatever separators
+#     are used: "1200000" also catches "12,00,000" and "1,200,000". A phone
+#     number matches with or without its country code.
+#   - Everything else is matched as exact text, so list each spelling you use
+#     (e.g. "12 LPA" and "12 lakh").
+#   - Prefer specific values. A common word (your city, a skill, a short first
+#     name) would block ordinary commits and hide useful text in traces.
+#
+# NEVER PUT HERE: passwords or API keys (they live only in .env), and
+# government ID numbers (keep those out of this project entirely).
+#
+# Write your values on the empty lines under each heading. The "e.g." lines
+# are fictional examples and stay commented out.
+
+# ---- Name: your full name, and each other way you write it -------------------
+#   e.g.  Jane Q. Example
+#         Jane Example
+#         Example Jane
+
+
+# ---- E-mail addresses: every address you use, incl. your git author e-mail ---
+#   e.g.  jane.example@example.com
+
+
+# ---- Phone numbers: one line per number ---------------------------------------
+#   e.g.  +1 555 0100
+
+
+# ---- Home address: street, locality and PIN code, each on its own line -------
+#   e.g.  42 Example Street
+#         Sample Nagar
+
+
+# ---- Salary: current and expected, in every format you type them -------------
+#   e.g.  12,00,000
+#         1200000
+#         12 LPA
+
+
+# ---- Online profiles that point to you ---------------------------------------
+#   e.g.  linkedin.com/in/jane-example
+#   Do not list the GitHub account this repo lives under: every link to the
+#   repo would then be blocked.
+
+
+# ---- Date of birth, only if forms ask for it: each format you use ------------
+#   e.g.  31/01/1990
+#         1990-01-31
+
+
+# ---- Anything else private (optional): e.g. your current employer's name -----
+

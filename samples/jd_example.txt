@@ -1,0 +1,23 @@
+Machine Learning Engineer — Applied NLP (Remote, India)
+
+Acme Analytics (a fictional company used for samples) is hiring an ML Engineer to
+build and ship retrieval and classification systems for our document products.
+
+What you'll do
+- Design, train and deploy NLP models (classification, entity extraction, ranking).
+- Build retrieval-augmented generation pipelines and evaluate them offline and online.
+- Own model serving: FastAPI services, batching, monitoring, cost tracking.
+- Work with product to turn fuzzy requirements into measurable model metrics.
+
+Requirements
+- 3+ years of experience building ML systems in production.
+- Strong Python; PyTorch or TensorFlow.
+- Experience with SQL and at least one cloud platform (AWS, GCP or Azure).
+- Experience shipping LLM-based features (prompting, evaluation, guardrails).
+
+Nice to have
+- LangChain / LangGraph or similar orchestration frameworks.
+- Vector databases (pgvector, Qdrant, Pinecone).
+- Experience with Spark or Databricks.
+
+This is a fully remote role open to candidates in India. Salary is competitive.

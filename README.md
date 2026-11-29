@@ -1,0 +1,84 @@
+# jobhunt — a job-application pipeline built on LangGraph
+
+`jobhunt` finds job postings on company career boards and Naukri, scores how well
+each one fits, tailors the resume, fills the application form in a real browser,
+and tracks replies from Gmail. Every submit **waits for a human's approval**.
+
+It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/overview)**
+as a *learning project*: each LangGraph concept, library and design decision is
+documented next to the code that uses it.
+
+> **Status: Milestone 0 (foundations).** Project setup, the model layer, the
+> budget, privacy guards and a first learning graph are done. Later milestones
+> build the pipeline graphs. See the [roadmap](docs/learn/00-roadmap.md).
+
+## How it works
+
+A **hybrid** design: a deterministic LangGraph *workflow* runs the pipeline, LLM
+nodes are used where judgment helps, and a tool-calling *agent* is used only for
+unfamiliar application forms. Where the old system would have had to guess, the
+graph pauses with `interrupt()` and asks you.
+
+```mermaid
+flowchart LR
+    D[discover<br/>fan-out over boards] --> T[triage<br/>rules + LLM fit + judge]
+    T --> A1[application thread<br/>one per job]
+    A1 --> TL[tailor<br/>rewrite + judge fact-check]
+    A1 --> AN[answers<br/>answer bank + ask you]
+    TL --> P[prepare<br/>dry-run fill]
+    AN --> P
+    P --> AP{{approve?<br/>interrupt}}
+    AP -->|yes| S[submit + confirm]
+    S --> TR[tracker<br/>Gmail classify]
+```
+
+Details: [docs/architecture.md](docs/architecture.md).
+
+## Quick start (Windows, PowerShell)
+
+The project runs on its **own** uv-managed Python in `.venv`, never a system
+Python, and reads only its own `.env` ([ADR-004](docs/decisions/ADR-004-own-environment.md)).
+
+```powershell
+uv sync                                  # creates .venv on uv-managed CPython 3.12
+uv run jobhunt init                      # creates data/, state/, .env, data/private_values.txt
+#   then: put OPENAI_API_KEY in .env, and list your private values in data/private_values.txt
+uv run pre-commit install                # blocks personal data from commits
+uv run jobhunt doctor                    # checks Python, .env, models, storage, privacy
+uv run jobhunt hello                     # runs the first learning graph
+uv run pytest                            # offline tests (fake models)
+uv run pytest -m live                    # one real call per model role
+uv run langgraph dev                     # LangGraph Studio for the graphs in langgraph.json
+```
+
+## Learn LangGraph with this repo
+
+| Read | What you learn |
+|---|---|
+| [00 Roadmap](docs/learn/00-roadmap.md) | Milestones and which concept each one teaches |
+| [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
+| [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |
+| [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
+| [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
+
+Code comments marked `# LEARN:` explain why a LangGraph construct is used at that spot.
+
+## Models
+
+Nodes ask for a **role** (`fast`, `smart`, `judge`, `embeddings`), never a model
+name. Roles map to `provider:model` strings in [config/models.toml](config/models.toml),
+so switching to Claude, Gemini or a local Ollama model is a config change
+([ADR-003](docs/decisions/ADR-003-model-roles.md)). A daily spend cap stops LLM
+calls when reached ([ADR-008](docs/decisions/ADR-008-llm-budget.md)).
+
+## Privacy
+
+This repo is public; the person using it is not. Personal data lives only in
+gitignored `data/`, `state/` and `.env`. A pre-commit hook rejects commits that
+contain any value from `data/private_values.txt`, and LangSmith traces pass
+through an anonymizer built from the same list
+([ADR-006](docs/decisions/ADR-006-personal-data.md), [ADR-007](docs/decisions/ADR-007-tracing.md)).
+
+## License
+
+MIT

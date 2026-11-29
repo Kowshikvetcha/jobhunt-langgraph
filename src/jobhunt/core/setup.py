@@ -1,0 +1,58 @@
+"""First-time setup for a fresh clone: `jobhunt init`.
+
+Creates the gitignored folders and starter files the project expects. It never
+overwrites an existing file, so it is safe to run again at any time.
+"""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class InitReport:
+    created: list[str] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+
+
+def _private_values_template(example: Path) -> str:
+    """The example file's comment header only — no sample values to delete later."""
+    text = example.read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if line.startswith("#")]
+    return "\n".join(lines) + "\n# Add your values below this line:\n"
+
+
+def init_project(root: Path) -> InitReport:
+    report = InitReport()
+
+    def rel(p: Path) -> str:
+        return p.relative_to(root).as_posix()
+
+    # Folders: data/ = your personal inputs, state/ = databases and artifacts.
+    for folder in (root / "data", root / "state"):
+        if folder.is_dir():
+            report.kept.append(rel(folder) + "/")
+        else:
+            folder.mkdir(parents=True)
+            report.created.append(rel(folder) + "/")
+
+    # .env from the template (provider keys, tracing switch).
+    env, env_example = root / ".env", root / ".env.example"
+    if env.exists():
+        report.kept.append(".env")
+    elif env_example.exists():
+        shutil.copyfile(env_example, env)
+        report.created.append(".env")
+
+    # data/private_values.txt: read by the pre-commit guard and the trace anonymizer.
+    values = root / "data" / "private_values.txt"
+    example = root / "samples" / "private_values.example.txt"
+    if values.exists():
+        report.kept.append(rel(values))
+    elif example.exists():
+        values.write_text(_private_values_template(example), encoding="utf-8")
+        report.created.append(rel(values))
+
+    return report

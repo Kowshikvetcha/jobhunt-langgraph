@@ -1,0 +1,51 @@
+# Model roles — the ONLY place model names appear.
+#
+# LEARN: every node asks for a *role* ("fast", "smart", "judge"), never a model
+# name. A role maps to a LangChain "provider:model" string that
+# `langchain.chat_models.init_chat_model` understands, e.g.
+#   "openai:gpt-6.2-sol", "anthropic:claude-sonnet-5-5", "google_genai:gemini-...",
+#   "ollama:gpt-oss:120b-cloud".
+# Switching provider = edit this file (or override it in gitignored
+# data/models.toml) + install that provider's package (`uv add langchain-anthropic`).
+# See docs/decisions/ADR-003-model-roles.md.
+#
+# price_per_mtok: USD per 1M tokens, used by the daily budget (ADR-008).
+# requests_per_second: client-side rate limit (langchain_core InMemoryRateLimiter).
+# [roles.X.options]: passed verbatim to init_chat_model(...) as keyword args.
+#
+# Defaults checked against OpenAI's model pages on 2026-11-29.
+
+[roles.fast]
+# High-volume, cheap: job-fit scoring, email classification, answer proposals.
+model = "openai:gpt-6-luna"
+price_per_mtok = { input = 0.10, output = 0.50 }
+requests_per_second = 2.0
+[roles.fast.options]
+timeout = 60
+max_retries = 2
+
+[roles.smart]
+# Best writer / tool user: resume rewriting, the form agent.
+model = "openai:gpt-6.2-sol"
+price_per_mtok = { input = 2.00, output = 10.00 }
+requests_per_second = 1.0
+[roles.smart.options]
+timeout = 120
+max_retries = 2
+
+[roles.judge]
+# Evaluator ("judge") LLM: verifies another model's output (fact-checks,
+# grounding checks, borderline second opinions). Can be a different provider
+# from the model it judges — that is often the point.
+model = "openai:gpt-6.2-sol"
+price_per_mtok = { input = 2.00, output = 10.00 }
+requests_per_second = 1.0
+[roles.judge.options]
+timeout = 120
+max_retries = 2
+
+[embeddings]
+# Used by the screening-answer bank (LangGraph Store semantic search, M4).
+model = "openai:text-embedding-3-small"
+dims = 1536
+price_per_mtok = { input = 0.02, output = 0.0 }

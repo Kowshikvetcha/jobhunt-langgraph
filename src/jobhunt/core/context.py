@@ -1,0 +1,34 @@
+"""The runtime context every jobhunt graph declares as its `context_schema`.
+
+LEARN: `StateGraph(State, context_schema=AppContext)` lets a node declare a
+`runtime: Runtime[AppContext]` parameter and read `runtime.context`. Callers
+pass it per run: `graph.ainvoke(inputs, context=AppContext(mode="dry_run"))`.
+Context is not saved in checkpoints — which is why anything that must survive a
+pause/resume (like whether a thread may really submit) goes in *state* instead
+(docs: https://docs.langchain.com/oss/python/concepts/context).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from langgraph.runtime import Runtime
+
+from jobhunt.core.services import Services, adefault_services
+
+
+@dataclass
+class AppContext:
+    # "dry_run": never performs irreversible actions (submits). Default everywhere.
+    mode: Literal["dry_run", "live"] = "dry_run"
+    # Injected dependencies; typed Any so LangGraph Studio can render the schema.
+    services: Any = field(default=None, repr=False)
+
+
+async def get_services(runtime: Runtime[AppContext] | None) -> Services:
+    """Services from the run's context, or the config-built defaults (CLI, Studio)."""
+    ctx = runtime.context if runtime is not None else None
+    if ctx is not None and getattr(ctx, "services", None) is not None:
+        return ctx.services
+    return await adefault_services()

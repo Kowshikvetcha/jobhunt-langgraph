@@ -1,0 +1,54 @@
+"""Services: the long-lived dependencies graph nodes need (settings, models, budget).
+
+LEARN: LangGraph separates three kinds of data a node can see:
+  * state    — what the graph is working on; checkpointed; changes every step
+  * context  — static per-run dependencies passed as `context=` to invoke();
+               NOT checkpointed (docs: "Runtime context")
+  * config   — thread_id, recursion_limit, callbacks; plumbing
+`Services` lives in the context (see core/context.py). Tests inject fakes; the
+CLI and LangGraph Studio fall back to `default_services()` built from config.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from dataclasses import dataclass
+
+from jobhunt.core.budget import BudgetTracker
+from jobhunt.core.db import open_domain_db
+from jobhunt.core.env import EnvReport, activate_project_env
+from jobhunt.core.models import ModelRegistry, parse_models_config
+from jobhunt.core.settings import AppSettings, load_settings, project_root
+
+
+@dataclass
+class Services:
+    settings: AppSettings
+    models: ModelRegistry
+    budget: BudgetTracker
+    env: EnvReport | None = None
+
+
+def build_services() -> Services:
+    root = project_root()
+    env = activate_project_env(root)  # must run before any provider client is created
+    settings = load_settings(root)
+    configs = parse_models_config(settings.models_raw)
+    conn = open_domain_db(settings.paths.domain_db)
+    budget = BudgetTracker(
+        conn,
+        daily_usd_cap=settings.budget.daily_usd_cap,
+        prices={role: cfg.price for role, cfg in configs.items()},
+    )
+    return Services(settings=settings, models=ModelRegistry(configs), budget=budget, env=env)
+
+
+@functools.cache
+def default_services() -> Services:
+    return build_services()
+
+
+async def adefault_services() -> Services:
+    # Building services reads files and opens SQLite: do it off the event loop.
+    return await asyncio.to_thread(default_services)

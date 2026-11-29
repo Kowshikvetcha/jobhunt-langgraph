@@ -1,0 +1,20 @@
+# Application settings with NEUTRAL defaults (this file is public).
+#
+# Your personal tuning goes in data/preferences.toml (gitignored). Any key you
+# put there overrides the same key here (tables are merged recursively).
+# See docs/decisions/ADR-006-personal-data.md.
+
+[budget]
+# Hard stop for LLM spend per local calendar day, in USD. When reached, nodes
+# that need an LLM stop calling it for the rest of the day (ADR-008).
+daily_usd_cap = 2.00
+
+[caps]
+# How many applications the daily run prepares for your approval per channel.
+portal_per_day = 10
+naukri_per_day = 5
+
+[tracing]
+# LangSmith project name. Tracing itself is switched on by JOBHUNT_TRACING=true
+# in .env (ADR-007) so the anonymizer is always applied.
+project = "jobhunt"

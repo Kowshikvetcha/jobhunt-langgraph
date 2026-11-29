@@ -1,0 +1,46 @@
+# 00 — Roadmap: what you build, and what each step teaches
+
+This project rebuilds a working, rules-only job-application pipeline on
+LangGraph, one milestone at a time. Each milestone ends with something you can
+run, tests, a chapter in `docs/learn/`, and decision records in
+`docs/decisions/`. Read the chapter, run the "try it" commands, then move on.
+
+## The milestones
+
+| # | You build | LangGraph / LangChain concepts | Chapter(s) |
+|---|---|---|---|
+| **M0** ✅ | Project setup, model roles, budget, privacy guards, a JD-summary graph with a judge loop | `StateGraph`, nodes, edges, conditional edges, loops, runtime context, structured output, LLM-as-judge, Studio, LangSmith | [01](01-langgraph-mental-model.md), [02](02-tooling.md) |
+| M1 | **Discover** graph: fetch every ATS board in parallel | `Send` (map-reduce), reducers, `RetryPolicy`, node timeouts, errors as data | 03, 04 |
+| M2 | **Triage** graph: rules first, then LLM fit, judge on borderline cases | structured output at scale, routing, `max_concurrency`, `CachePolicy`, cost control | 05, 06 |
+| M3 | **Application thread** per job, paused for your review | checkpointers (`AsyncSqliteSaver`), threads, durability, time travel, `interrupt()` / `Command(resume=)` | 07, 08 |
+| M4 | **Answer bank** for screening questions | the `Store` (long-term memory) with embeddings, subgraphs, batched interrupts | 09, 10 |
+| M5 | **Tailor** subgraph: rewrite + fact-check loop, PDF | evaluator-optimizer pattern | 11 |
+| M6a | Portals: prepare a form (dry run) | tools and browser nodes | 12 |
+| M6b | Portals: live submit after approval | side effects, idempotency, crash safety | 13 |
+| M6c | Portals: generic filler + **form agent** | `create_agent`, tools, middleware, prompt injection | 14 |
+| M7 | Naukri channel | (applies 08, 12, 13) | — |
+| M8 | **Tracker** graph over Gmail | batch classification, streaming | 15 |
+| M9 | Web console + daily scheduled run | serving graphs, resuming threads from another process | 16 |
+| M10 | Evaluations + polish | LangSmith datasets and evaluators | 17 |
+
+## How to read each chapter
+
+Every chapter has the same shape:
+
+1. **The problem** — what the pipeline needs at this point.
+2. **The concept** — the LangGraph idea that solves it, with links to the official docs.
+3. **In this repo** — the exact files and functions, so you can read real code.
+4. **Gotchas we hit** — things that went wrong or surprised us while building it.
+5. **Try it** — commands to run and small experiments to change.
+
+## Workflows vs agents (the big picture)
+
+The LangGraph docs draw a line between **workflows** (you decide the steps; code
+paths are fixed) and **agents** (an LLM decides the next step in a loop with
+tools) — see [Workflows and agents](https://docs.langchain.com/oss/python/langgraph/workflows-agents).
+
+This project is deliberately **mostly workflow**: searching, filtering and
+submitting must be predictable and auditable. LLMs appear as *nodes inside* the
+workflow (score a job, rewrite a bullet, judge a summary), and there is exactly
+one real agent: the form agent in M6c, for application forms no deterministic
+filler understands. [ADR-002](../decisions/ADR-002-hybrid-workflow.md) explains why.

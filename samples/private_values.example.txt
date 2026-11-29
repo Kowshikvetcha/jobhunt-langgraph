@@ -1,0 +1,12 @@
+# data/private_values.txt (gitignored; created by `jobhunt init`).
+# List one private literal per line: your full name, email addresses, phone numbers (each format you use),
+# street address, salary figures, account IDs.
+#
+# Two things read this file:
+#   1. scripts/pii_guard.py (pre-commit): blocks any commit containing a value.
+#   2. jobhunt.core.tracing: masks these values in LangSmith traces.
+#
+# Lines starting with # and values shorter than 4 characters are ignored.
+Jane Q. Example
+jane.example@example.com
++1 555 0100

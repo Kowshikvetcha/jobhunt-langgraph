@@ -1,0 +1,40 @@
+"""`jobhunt init` creates the gitignored folders and starter files, and never overwrites."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+from jobhunt.core.pii import load_private_values
+from jobhunt.core.setup import init_project
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def fresh_clone(tmp_path: Path) -> Path:
+    shutil.copytree(REPO / "samples", tmp_path / "samples")
+    shutil.copyfile(REPO / ".env.example", tmp_path / ".env.example")
+    return tmp_path
+
+
+def test_init_creates_folders_and_starter_files(tmp_path: Path):
+    root = fresh_clone(tmp_path)
+    report = init_project(root)
+
+    assert set(report.created) == {"data/", "state/", ".env", "data/private_values.txt"}
+    assert (root / ".env").read_text() == (root / ".env.example").read_text()
+    # the template keeps the instructions but ships no sample values
+    assert load_private_values(root / "data" / "private_values.txt") == []
+
+
+def test_init_never_overwrites(tmp_path: Path):
+    root = fresh_clone(tmp_path)
+    init_project(root)
+    (root / ".env").write_text("OPENAI_API_KEY=mine\n")
+    (root / "data" / "private_values.txt").write_text("my value here\n")
+
+    report = init_project(root)
+
+    assert report.created == []
+    assert (root / ".env").read_text() == "OPENAI_API_KEY=mine\n"
+    assert (root / "data" / "private_values.txt").read_text() == "my value here\n"

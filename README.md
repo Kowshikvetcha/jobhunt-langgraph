@@ -8,12 +8,13 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 2 (triage).** Discover fetches every configured ATS board
-> and remote feed in parallel (~115 sources, ~19,000 postings in under 40 s).
-> Triage narrows them with rules, then an LLM fit assessment and a judge for
-> borderline cases (a full run: ~19,400 jobs → 36 LLM calls → ~20 qualified,
-> ~$0.25; re-runs come from a cache). Later milestones build applying and
-> tracking. See the [roadmap](docs/learn/00-roadmap.md).
+> **Status: Milestone 3 (application threads).** Discover fetches every
+> configured ATS board and remote feed in parallel (~115 sources, ~19,000
+> postings in under 40 s). Triage narrows them with rules, then an LLM fit
+> assessment and a judge for borderline cases (~$0.25 a full run; re-runs come
+> from a cache). Each application is a checkpointed thread that pauses for your
+> review and approval and resumes from any later command (dry run; filling and
+> submitting forms come in M4–M6). See the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -58,6 +59,11 @@ uv run jobhunt triage                    # rules, then LLM fit, then a judge (M2
 uv run jobhunt jobs --status qualified   # best fit first
 uv run jobhunt show <job id>             # why: requirements, evidence, judge
 uv run jobhunt eval-triage               # labelled sample set (~$0.01)
+uv run jobhunt apply --top 3             # one thread per job, each pauses for you (M3)
+uv run jobhunt pending                   # what waits for your decision
+uv run jobhunt review 1                  # the packet behind application #1
+uv run jobhunt approve 1                 # or: reject 1 --note "why"
+uv run jobhunt history 1                 # its checkpoints (time travel, read-only)
 uv run pytest                            # offline tests (fake models)
 uv run pytest -m live                    # one real call per model role
 uv run langgraph dev                     # LangGraph Studio for the graphs in langgraph.json
@@ -68,6 +74,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | Read | What you learn |
 |---|---|
 | [Code walkthrough](docs/walkthrough.md) | One job's journey through the code, function by function: start here |
+| [Explaining the project](docs/interview-prep.md) | Pitch, numbers, three stories and practice Q&A for explaining this project |
 | [00 Roadmap](docs/learn/00-roadmap.md) | Milestones and which concept each one teaches |
 | [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |
@@ -75,6 +82,8 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [04 Reliability](docs/learn/04-reliability.md) | `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data, idempotent writes |
 | [05 LLM nodes](docs/learn/05-llm-nodes.md) | rules-first funnel, structured output as facts, code verdicts, a judge, prompt iteration with an eval set |
 | [06 Models, judges, cost](docs/learn/06-models-judges-cost.md) | model roles, `CachePolicy` + `SqliteCache`, budget as an exception, retries vs SDK retries |
+| [07 Checkpoints and threads](docs/learn/07-checkpoints-threads.md) | `AsyncSqliteSaver`, thread per attempt, durability, crash recovery, time travel |
+| [08 Interrupts](docs/learn/08-interrupts.md) | `interrupt()` + `response_schema`, `Command(resume=)`, resuming from another process, leases |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

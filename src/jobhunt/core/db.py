@@ -135,6 +135,36 @@ MIGRATIONS: list[str] = [
         summary     TEXT
     );
     """,
+    # 4 — M3: one row per application attempt (= one LangGraph thread)
+    """
+    -- The domain record of each attempt. The graph's own execution state lives in
+    -- state/checkpoints.db; this table mirrors what a person needs to see
+    -- (stage, what it waits for) so listing pending work never opens a thread.
+    CREATE TABLE applications (
+        id            INTEGER PRIMARY KEY,
+        job_id        TEXT NOT NULL REFERENCES jobs(id),
+        attempt       INTEGER NOT NULL,
+        thread_id     TEXT NOT NULL UNIQUE,     -- "job:<job id>:<attempt>"
+        mode          TEXT NOT NULL CHECK (mode IN ('dry_run', 'live')),
+        stage         TEXT NOT NULL
+                      CHECK (stage IN ('running', 'waiting', 'done', 'rejected', 'failed')),
+        waiting_kind  TEXT,                     -- 'review' | 'approve' while waiting
+        waiting_since TEXT,
+        outcome       TEXT,                     -- final status, e.g. 'approved_dry_run'
+        decision_note TEXT,
+        last_error    TEXT,                     -- set when a run stopped on an error
+        graph_version TEXT NOT NULL,
+        lease_owner   TEXT,                     -- who is running it right now
+        lease_until   TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        UNIQUE (job_id, attempt)
+    );
+    -- At most one open attempt per job: a second `apply` for the same job fails.
+    CREATE UNIQUE INDEX applications_one_open ON applications(job_id)
+        WHERE stage IN ('running', 'waiting');
+    CREATE INDEX applications_stage ON applications(stage);
+    """,
 ]
 
 

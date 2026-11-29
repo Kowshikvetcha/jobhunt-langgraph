@@ -1,0 +1,672 @@
+# Explaining jobhunt in an interview
+
+What to say about this project, the numbers to remember, three true stories,
+and practice questions with answers taken from the code. Facts match the
+repository as of **M3**; update the numbers and the built-vs-planned table as
+milestones land.
+
+**How to practise:** read a question, answer it out loud, then open the answer.
+
+Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
+[Numbers](#numbers-to-remember) · [Stories](#three-stories) ·
+[Questions](#questions-and-answers) · [Built vs planned](#built-vs-planned) ·
+[Before the interview](#before-the-interview)
+
+---
+
+## The pitch
+
+### 30 seconds
+
+> I rebuilt my job-search automation as a LangGraph application. One graph
+> fetches about 115 company job boards in parallel and saves around 19,000
+> postings in under 40 seconds. A second graph filters them with free rules
+> first, and only then asks an LLM about fit. The model extracts requirements
+> and evidence, code computes the verdict, and a second model judges only the
+> borderline cases. A full run costs about 25 cents, and re-runs come from a cache.
+
+### 2 minutes
+
+> I had a working rules-only Python pipeline for my job search. It worked, but
+> failures were silent: a board that was down returned an empty list, which
+> looked like "no jobs". It also couldn't pause for my approval and resume
+> later. I rebuilt it on LangGraph, milestone by milestone, with tests and a
+> decision record for each choice.
+>
+> The **discover** graph fans out with LangGraph's `Send` to about 115 sources.
+> Each source has its own retry policy, timeout and error handler, so one broken
+> board becomes one health record instead of a failed run. Postings go straight
+> to SQLite from each parallel task, so 135 MB of text never enters graph state.
+>
+> The **triage** graph is a funnel. Title rules cut 19,383 postings to 1,455.
+> Location, years and keyword rules cut those to 36. Only those 36 reach a
+> cheap LLM, which returns structured facts: each requirement, whether my
+> profile meets it, and the evidence. Code turns that into a score and a
+> verdict. A stronger model judges only the borderline band. Answers are cached
+> with LangGraph's `CachePolicy`, so re-checking everything is free.
+>
+> Each **application** is a checkpointed LangGraph thread. It pauses with
+> `interrupt()` for my approval, and a later command in a separate process
+> resumes it. The approval is bound to a hash of exactly what I saw. Filling and
+> submitting the forms comes next.
+
+---
+
+## Architecture
+
+The graphs never call each other: they share the database. Each fan-out is
+followed by a node that runs once after every parallel task (the super-step
+barrier).
+
+```mermaid
+flowchart LR
+    subgraph D["discover graph"]
+        P[plan_sources] -- "Send x 115" --> F[fetch_source]
+        F --> C[collect]
+        C -- "Send: new boards" --> F
+        C --> FD[finish]
+    end
+    subgraph T["triage graph"]
+        S[select_jobs] --> R[apply_rules]
+        R -- "Send x 36" --> A["assess_fit (LLM fast, cached)"]
+        A --> RV[review: code verdict]
+        RV -- "Send x borderline" --> J["judge (LLM judge, cached)"]
+        J --> FT[finish]
+    end
+    subgraph AP["application graph (one thread per attempt)"]
+        L[load_job] --> TA[tailor] & AN[answers]
+        TA --> PR[prepare]
+        AN --> PR
+        PR --> APP{{"approve (pause)"}}
+        APP --> SU[submit] --> RE[record]
+    end
+    DB[("SQLite: jobs, verdicts, health, applications")]
+    F -- postings --> DB
+    DB --> S
+    RV --> DB
+    DB --> L
+    RE --> DB
+```
+
+### On a whiteboard, in six boxes
+
+1. **Sources fan-out.** A conditional edge returns one `Send` per board. Each
+   task fetches, normalises and upserts its jobs, then returns a small health record.
+2. **Barrier + reducer.** `results: Annotated[list, operator.add]` merges the
+   records. `collect` runs once, writes health and finds new boards.
+3. **Rules funnel.** Title, then location, work mode, years and keyword
+   score. All free and deterministic, each with evidence.
+4. **LLM facts → code verdict.** Structured output (requirements,
+   met/partial/no, evidence, dealbreakers), then a deterministic score and thresholds.
+5. **Judge on the borderline.** A second model, same rubric, only for scores
+   45–69. Every LLM node is pure and cached.
+6. **Application thread.** Checkpointed per attempt; `interrupt()` waits for
+   your approval; any later process resumes it with `Command(resume=...)`.
+
+---
+
+## Numbers to remember
+
+Measured on real runs. Interviewers trust specific numbers you can explain.
+
+| Number | What it is |
+|---|---|
+| **~115** | sources per sweep: 111 ATS boards, 3 remote feeds, 1 board found automatically |
+| **19,383** | postings saved per sweep |
+| **52 s → 37 s** | full network sweep, after profiling and fixing database writes |
+| **46 s → 12 s** | re-run on the same day (cached responses) |
+| **243 → 25 MB** | HTTP cache after compressing responses |
+| **$0.25** | a full triage run; the judge is $0.22 of it |
+| **20 s · $0** | re-checking all 19,383 jobs with every LLM answer from the cache |
+| **8 / 8** | labelled eval cases correct, after 4 prompt versions |
+| **3 runs** | a paused node runs for one decision: first pause, invalid answer, valid answer |
+| **132 + 5** | offline tests + live tests against the real models |
+
+### The triage funnel
+
+| Jobs | Stage |
+|---:|---|
+| 19,383 | postings considered |
+| 1,455 | pass the title rules (regex on titles only, milliseconds) |
+| 36 | pass location, work mode, years and keyword rules → LLM fit assessment |
+| 22 | borderline scores → the judge |
+| 22 + 18 | qualified, plus jobs flagged for a human to decide |
+
+---
+
+## Three stories
+
+For "tell me about a hard bug", "a time you measured before optimising" and
+"how do you work with LLMs". Each one really happened in this project.
+
+### 1. The run that would have ended silently
+
+- **Situation.** The discover graph fans out to ~115 sources in parallel. One
+  failing source must not fail the run, so I used LangGraph 1.2's node-level
+  `error_handler` to turn a failure into a health record.
+- **Task.** Before building on a new feature, I wrote a small spike script to
+  check its exact behaviour with retries, timeouts and `Send`.
+- **Action.**
+  - The spike showed that the error handler runs as a hidden node with no
+    outgoing edges.
+  - When some tasks failed, the next node still ran, triggered by the
+    successful ones. When every task failed (no network), nothing triggered it,
+    so the run would end with no records and no summary.
+  - The fix: the handler returns `Command(update=..., goto="collect")`.
+  - I also found that an explicit `retry_on` replaces LangGraph's default rule,
+    so timeouts stopped being retried until I listed them.
+- **Result.** A test now simulates "network down": every source is recorded as
+  an error, and the summary still prints.
+- **Lesson.** Spike unfamiliar framework features in isolation, and test the
+  worst case (everything fails), not just the mixed case.
+
+### 2. Parallel wasn't faster
+
+- **Situation.** The first real sweep took 52 s, and a cached re-run still took
+  46 s, although it barely touched the network.
+- **Task.** Find the real bottleneck instead of guessing.
+- **Action.** `cProfile` showed 30 s in database commits and 15 s in HTML
+  decoding. Every run rewrote all 19,000 rows with their full descriptions
+  (~135 MB) just to update a "last seen" time. I:
+  - moved descriptions to their own table;
+  - wrote a row only if it changed or its last-seen date was from an earlier day;
+  - used SQLite `synchronous=NORMAL` for data that can be fetched again;
+  - replaced 4 million per-entity unescape calls with a fast pass for the
+    common entities.
+- **Result.** 52 → 37 s for a network run and 46 → 12 s for a re-run. The cache
+  file went from 243 to 25 MB once responses were compressed.
+- **Lesson.** Async parallelism hides waiting, not work. Profile first.
+
+### 3. Four prompt versions, guarded by an eval set
+
+- **Situation.** The fit assessment flags "dealbreakers", which cap the score.
+  I built a 10-case labelled set of fictional postings and a fictional profile,
+  re-run with one command for about a cent.
+- **Task.** Make dealbreakers catch real hard requirements without over-flagging.
+- **Action.**
+  - **v1** said "requirements the candidate clearly cannot meet". The model
+    ignored a required security clearance, because the profile didn't say the
+    candidate lacked one.
+  - **v2** said silence means not met. On real data it then flagged
+    "communication skills".
+  - **v3** limited dealbreakers to a closed list of six kinds. That left
+    "English not shown" on profiles written in English.
+  - **v4** added "a profile written in a language shows it".
+  - Each version bumps `PROMPT_VERSION`, which is part of the cache key and of
+    the stamp that triggers re-triage.
+- **Result.** 8 of 8 labelled cases correct, and the dealbreakers in real output
+  are sensible. Re-reading real outputs through `jobhunt show` caught what the
+  eval set didn't.
+- **Lesson.** Give a model a closed list for narrow rules, keep a labelled set,
+  and read real outputs, not only scores.
+
+---
+
+## Questions and answers
+
+### Project
+
+<details><summary><b>Why LangGraph instead of a Python script and a cron job?</b></summary>
+
+The old version *was* a script, and it hit three limits. Failures were silent.
+Steps couldn't run in parallel safely. And it couldn't pause for my approval and
+pick up days later. LangGraph gives those as primitives: `Send` for fan-out;
+per-node retry, timeout, error-handler and cache policies; checkpointers and
+`interrupt()` for durable human-in-the-loop. The graph is also something I can
+draw, test node by node, watch in Studio and trace.
+
+- **In the code:** `discover/graph.py`, `triage/graph.py`, `apply/graph.py`; ADR-001.
+- **Likely follow-up:** "What would you lose without it?" You'd hand-write a
+  scheduler, retry loops and a state store for paused runs, and lose Studio and tracing.
+</details>
+
+<details><summary><b>Is this an agent?</b></summary>
+
+Mostly no, on purpose. It's a **workflow**: I decide the steps, and LLMs are
+nodes inside it that do narrow jobs like extracting requirements or judging a
+borderline case. Agents choose their own next step, which is great for
+open-ended tasks but bad for actions with side effects like submitting an
+application. One real agent is planned: a form-filling agent for unfamiliar
+application forms. It has no submit tool and can only map fields to answers
+I've approved.
+
+- **In the code:** ADR-002 (hybrid workflow), roadmap M6c.
+- **Likely follow-up:** "When would you use an agent?" When the steps can't be
+  known in advance and a wrong step is cheap or reversible.
+</details>
+
+<details><summary><b>What does it actually produce, and how well does it work?</b></summary>
+
+A full sweep saves about 19,400 postings from ~115 sources in about 37 seconds.
+Triage narrows them to about 22 qualified jobs plus 18 for me to decide, for
+about $0.25. Every verdict is explainable: for one job I can see the rule
+evidence, each requirement with the profile evidence, and the judge's
+reasoning. Applications then wait for my approval in their own saved threads.
+On a labelled set of 10 postings the LLM stage gets all 8 clear-cut cases right.
+
+- **In the code:** `jobhunt triage`, `jobhunt show <id>`, `jobhunt eval-triage`, `jobhunt pending`.
+- **Likely follow-up:** "Is 10 cases enough?" No. It's a regression guard for
+  prompt changes. The plan is LangSmith datasets with evaluators, using my
+  approve/reject decisions (now recorded per application) as labels.
+</details>
+
+<details><summary><b>Did you use AI to build this?</b></summary>
+
+Answer honestly. For example: yes, I used an AI coding assistant as a pair
+programmer. I set the requirements and made the design decisions, which are
+recorded as decision records. I ran and debugged every milestone against real
+data, and I can walk through and change any part. Then prove it: change a gate
+or a threshold live, or explain a test.
+
+- **Likely follow-up:** "Show me something you'd change." Pick one from the
+  limitations question and say how you'd do it.
+</details>
+
+### LangGraph
+
+<details><summary><b>How does LangGraph actually execute a graph?</b></summary>
+
+In **super-steps**. Every node that's ready runs, in parallel if there are
+several. Then all their updates are applied to the state together, and then the
+edges decide which nodes run next. A super-step is transactional: if one task
+raises and nothing handles it, none of that step's updates are applied.
+Parallel updates arrive in no fixed order, so anything that merges them must
+not depend on order.
+
+- **In the code:** chapter 01; the `results` reducer in `discover/state.py`.
+- **Likely follow-up:** "So how do you wait for all parallel tasks?" A normal
+  edge from the fanned-out node to the next one. That node runs once, in the
+  next super-step, after all tasks.
+</details>
+
+<details><summary><b>What's a reducer, and why did you need one?</b></summary>
+
+A reducer decides how an update combines with the existing value of a state
+key. The default is replace. In discover, 115 parallel tasks each write
+`{"results": [their record]}` in the same super-step. Without a reducer
+LangGraph raises `InvalidUpdateError`, because it can't know which write wins.
+With `Annotated[list, operator.add]` the lists are concatenated. In triage I
+also wrote a custom reducer, `add_counts`, that sums counters per key.
+
+- **In the code:** `discover/state.py` (`results`), `triage/state.py` (`add_counts`), `apply/state.py` (`events`).
+- **Likely follow-up:** "Another built-in reducer?" `add_messages` for chat
+  history: it appends and updates by message id.
+</details>
+
+<details><summary><b>How did you parallelise 115 sources?</b></summary>
+
+A conditional edge can return a list of `Send("fetch_source", payload)` objects
+instead of a node name. Each `Send` starts one task of that node with its own
+private input (a `FetchTask`: one source and the run id), and all of them run
+in the same super-step. `max_concurrency=16` caps how many run at once. A
+per-host throttle keeps us polite to each API. I also interleave sources by ATS,
+so the 16 slots aren't all waiting in one host's queue.
+
+- **In the code:** `dispatch()` in `discover/nodes.py`, `HostThrottle` in `core/http.py`, `registry.interleave()`.
+- **Likely follow-up:** "Why not asyncio.gather in one node?" You'd lose
+  per-task retry, timeout and error policies, the per-task health records and
+  the per-task traces.
+</details>
+
+<details><summary><b>What happens when one parallel task fails?</b></summary>
+
+I split failures three ways:
+
+- **Expected outcomes**, like a 404 for a board that moved, are caught in the node and returned as data.
+- **Transient failures** (429, 5xx, timeouts) are raised and retried by a
+  `RetryPolicy` with an explicit `retry_on`.
+- **Anything still failing** goes to the node's `error_handler`. It gets the
+  failed task's own input plus a `NodeError`, and returns an "error" record
+  that replaces the failed update. The other tasks never notice.
+
+- **In the code:** `FETCH_RETRY` and `error_handler=fetch_failed` in `discover/graph.py`; ADR-012.
+- **Likely follow-up:** "Any surprises?" Two: the handler runs as a node with
+  no edges, so it must route with `Command(goto=...)`. And an explicit
+  `retry_on` replaces the default rule that retries timeouts. That's story 1.
+</details>
+
+<details><summary><b>State, context and config: what goes where?</b></summary>
+
+- **State** is the work in progress: it changes every step and is what a
+  checkpointer saves.
+- **Context** holds per-run dependencies passed to `invoke(context=...)`: my
+  services object (models, budget, databases) and the HTTP client. It isn't
+  checkpointed, which is why tests can inject fakes through it.
+- **Config** is plumbing: thread id, `max_concurrency`, callbacks, metadata.
+
+The rule I follow: anything that must survive a pause goes in state. For
+example, an application's `mode` (dry run or live) is fixed in state when the
+thread starts.
+
+- **In the code:** `core/context.py`; `apply/state.py` (`mode`).
+- **Likely follow-up:** "Why not global singletons?" Tests and Studio need to
+  swap them, and context makes the dependencies explicit per run.
+</details>
+
+<details><summary><b>How does the LLM cache work, and when is it safe?</b></summary>
+
+LangGraph's `CachePolicy` on a node takes a `key_func` over the node's input,
+and I compile with a persistent `SqliteCache`. On a hit the node body doesn't
+run at all: the stored update is replayed. My key holds everything that changes
+the answer: job id, title, company, location, a hash of the description, a hash
+of my masked profile, the model name and the prompt version. It's only safe
+because the LLM nodes are **pure**; all database writes happen in the next
+node. And failures are never cached, which is why the budget stop is raised
+rather than returned.
+
+- **In the code:** `fit_cache_key` in `triage/nodes.py`, `triage/graph.py`, ADR-015, `scripts/spikes/cache_policy_send.py`.
+- **Likely follow-up:** "Proof it works?" Re-checking all 19,383 jobs took 20 seconds and cost $0.0000.
+</details>
+
+<details><summary><b>How does human approval work? (checkpointers and interrupts)</b></summary>
+
+Each application attempt is its own thread (`job:<id>:<n>`), saved by an async
+SQLite checkpointer with `durability="sync"`. The graph builds a packet, then
+calls `interrupt(payload, response_schema=Decision)`. The thread is saved and
+the process exits. Days later, `jobhunt approve 7` (a different process) reads
+the payload from the checkpoint and resumes with `Command(resume=...)`. The
+paused node runs again from its first line, and this time `interrupt()` returns
+my validated answer. So interrupt nodes only build payloads; side effects live
+in separate idempotent nodes after the pause.
+
+- **In the code:** `apply/nodes.py` (`approve`, `submit`), `apply/driver.py` (`start`, `decide`); ADR-018, 020; `scripts/spikes/interrupt_resume.py`.
+- **Likely follow-up:** "What if two processes resume at once, or the answer
+  is wrong?" A lease taken with a conditional SQL UPDATE stops a second runner.
+  An invalid answer fails the pydantic schema, nothing is saved, and the thread
+  keeps waiting. An approval for a different packet hash triggers another interrupt.
+</details>
+
+<details><summary><b>What is time travel, and did you use it?</b></summary>
+
+Every checkpoint is kept, so I can list a thread's history and read the state
+at any point: `jobhunt history 7 --at <checkpoint>`. Replaying from an old
+checkpoint re-runs the steps after it, and my spike showed that answers already
+given are replayed too. Answering differently needs a fork: `aupdate_state`
+writes a new branch first. A test shows a fork re-running the node that writes
+the database row. That's why the CLI only reads history for application
+threads: once submits exist, a fork could submit.
+
+- **In the code:** `driver.history()`, `driver.state_at()`; `test_history_and_a_fork_rerun_side_effects`; chapter 07.
+- **Likely follow-up:** "How do you recover from a crash?" `ainvoke(None,
+  config)` continues from the last checkpoint, and finished steps don't re-run
+  (`jobhunt continue`).
+</details>
+
+<details><summary><b>How do you test a LangGraph application?</b></summary>
+
+At three levels:
+
+- **Plain functions** (gates, fetchers, scoring) get ordinary unit tests.
+- **Whole graphs** run end to end with fakes injected through the runtime
+  context: an `httpx.MockTransport` replaying synthetic board responses, and a
+  fake chat model. LangChain's fake doesn't support tool calling, so I
+  subclassed it, and I made it answer *by content*: parallel tasks call the
+  model in no fixed order, so a queue of answers would give job A's answer to
+  job B. Application tests open a new checkpointer connection for each step,
+  exactly like separate CLI processes.
+- **Live tests** make one real call per model role, plus the labelled eval set.
+
+- **In the code:** `tests/fakes.py` (`RoutedFakeChatModel`), `tests/http_fakes.py`, `tests/test_triage_graph.py`, `tests/test_application.py`.
+- **Likely follow-up:** "What do the graph tests assert?" Verdicts, database
+  rows, retry counts, cache hits, pauses and resumes, crash recovery, and that
+  a budget stop leaves jobs pending and retries them the next day.
+</details>
+
+### LLM engineering
+
+<details><summary><b>Why not just ask the LLM for a fit score?</b></summary>
+
+Numbers from a model are inconsistent and impossible to audit. Is 73 different
+from 68? So the model extracts **facts**: each requirement, must-have or
+nice-to-have, whether my profile meets it (yes, partial, no) with quoted
+evidence, and dealbreakers from a closed list. Code computes the score: 80%
+must-have coverage, 20% nice-to-have, capped at 25 with a dealbreaker.
+Thresholds give qualified, skipped or borderline. When a verdict looks wrong, I
+can see exactly which fact was wrong.
+
+- **In the code:** `FitAssessment` in `triage/prompts.py`, `fit_score()` in `triage/verdict.py`, ADR-014.
+- **Likely follow-up:** "Why 0.8 / 0.2?" A reasonable default for must vs nice.
+  The thresholds are settings, and changing them re-scores from cached answers for free.
+</details>
+
+<details><summary><b>How do you get reliable structured output?</b></summary>
+
+`model.with_structured_output(PydanticSchema)`. Under the hood it offers the
+schema as a tool and parses the tool call into a validated object. The field
+descriptions and `Literal` types are part of the prompt:
+`met: Literal["yes","partial","no"]` constrains the answer far better than
+prose. Invalid output fails validation instead of silently flowing on. The
+interface is the same across providers.
+
+- **In the code:** `triage/prompts.py`, `assess_fit` in `triage/nodes.py`.
+- **Likely follow-up:** "How do you test it without paying?" A fake model that
+  returns a tool call shaped like the schema (`structured()` in `tests/fakes.py`).
+</details>
+
+<details><summary><b>What's LLM-as-judge here, and when is it worth it?</b></summary>
+
+A second model checks the first model's assessment against the sources. Is
+each requirement really in the posting? Is each "met" really supported by the
+profile? Are the dealbreakers real? Then it recommends a verdict. I run it only
+for borderline scores (45–69), where a second opinion changes outcomes. Lesson
+from my first graph: the judge must get the **same rubric** as the writer. When
+it didn't, it rejected answers that followed the writer's instructions exactly.
+
+- **In the code:** the `judge` node and shared `RUBRIC` in `triage/prompts.py`; `playground/jd_summary.py`.
+- **Likely follow-up:** "Was it worth the cost?" It was about 90% of LLM spend.
+  It recommended "apply" for 12 of 21 borderline jobs, so it leans lenient.
+  Options: a narrower band, a cheaper judge model, or sending borderline jobs to me.
+</details>
+
+<details><summary><b>How do you know the LLM is making good decisions?</b></summary>
+
+Three ways today:
+
+- A labelled eval set of 10 fictional postings, re-run after every prompt or
+  model change with one command.
+- Reading real outputs through `jobhunt show`, which caught two problems the
+  eval set missed.
+- The judge on borderline cases.
+
+Every submit also needs my approval. My approve/reject decisions are recorded
+per application and will become labels for LangSmith evaluations.
+
+- **In the code:** `samples/triage_eval.jsonl`, `triage/evaluation.py`, `tests/test_live_triage_eval.py`.
+- **Likely follow-up:** "Tell me about a prompt you had to fix." Story 3.
+</details>
+
+<details><summary><b>How is it model-agnostic?</b></summary>
+
+Nodes ask for a **role** (`fast`, `smart`, `judge`, `embeddings`), never a
+model name. A config file maps each role to a `provider:model` string, and
+`init_chat_model` builds it with a per-role rate limiter. Switching the judge
+to another provider family is a config change plus installing that LangChain
+package. The live tests make one call per role, so they prove the switch worked.
+
+- **In the code:** `core/models.py`, `config/models.toml`, ADR-003.
+- **Likely follow-up:** "Why mix providers?" A judge from a different model
+  family makes different mistakes, which is the point of a second opinion.
+</details>
+
+<details><summary><b>What about prompt injection and hallucination?</b></summary>
+
+Job descriptions are untrusted text. Today the model only *extracts* facts
+into a fixed schema, and code makes the decision, so injected text can at most
+skew a "met" value. It can't approve or submit anything, and every submit needs
+my approval, bound to a packet hash. Hallucination is limited by requiring
+quoted profile evidence for each "met", and by the judge checking those claims.
+For the planned form agent the guardrails are structural: no submit tool, only
+mapping fields to answer keys I approved, and only on the posting's own site.
+
+- **In the code:** `RUBRIC` (evidence rule), `review()` (code verdict), `apply/nodes.py` (`submit` gates), roadmap M6c.
+</details>
+
+### Reliability, performance and cost
+
+<details><summary><b>Why must the writes be idempotent?</b></summary>
+
+Because a retry re-runs the whole node, a resume re-runs the paused node, and a
+crash recovery re-runs the unfinished step. Saving postings uses
+`INSERT ... ON CONFLICT DO UPDATE ... RETURNING first_run_id`, so writing the
+same posting twice is harmless and "new" is still counted correctly. The
+`record` node writes the same row values however often it runs. For submits
+this becomes critical: an attempt row is written before the click.
+
+- **In the code:** `JobsRepo.upsert_postings()` in `core/jobs.py`, `record` in `apply/nodes.py`.
+</details>
+
+<details><summary><b>Where do retries happen, and why not everywhere?</b></summary>
+
+One layer per failure kind. My HTTP client never retries: it raises
+`TransientHTTPError`, and the graph's `RetryPolicy` retries with backoff (2 s,
+then 6 s), so retries are visible in traces. For LLM calls, the OpenAI SDK
+already retries 429 and 5xx and reads `Retry-After`, so the graph only retries
+a call that hung. Retrying in both layers would multiply attempts.
+
+- **In the code:** `core/http.py`, `FETCH_RETRY`, `LLM_RETRY`.
+</details>
+
+<details><summary><b>Tell me about a performance problem you solved.</b></summary>
+
+Story 2. The parallel sweep took 52 seconds, and a cached re-run still took 46,
+so the network wasn't the problem. A profile showed 30 seconds of database
+commits and 15 of HTML decoding. I split descriptions into their own table,
+only touched rows that changed or were last seen on an earlier day, used
+`synchronous=NORMAL` for re-fetchable data, and added a fast path for HTML
+entities. Result: 37 s and 12 s.
+
+- **Likely follow-up:** "Why is synchronous=NORMAL safe?" With WAL, a power cut
+  can lose the last commits but never corrupts the file. The applications
+  table, which will record submits, uses its own connection with FULL.
+</details>
+
+<details><summary><b>How do you control LLM cost?</b></summary>
+
+Five ways:
+
+- **The funnel.** Free rules first, so only 36 of 19,383 jobs reach a model.
+- **A daily hard cap.** Token usage is counted with a LangChain callback,
+  priced per role and stored. At the cap, jobs stay "pending" for the next day.
+- **A persistent cache**, so nothing is asked twice.
+- **Incremental runs**, so only new and pending jobs are triaged.
+- **Prompt-prefix caching.** The profile comes first in every prompt and is
+  identical across jobs.
+
+I also measure per role. That's how I know the judge is about 90% of the cost.
+
+- **In the code:** `core/budget.py`, `jobhunt budget`, chapter 06.
+</details>
+
+### Privacy
+
+<details><summary><b>The repo is public. How do you keep personal data out?</b></summary>
+
+In layers:
+
+- Personal files live only in gitignored `data/` and `state/`.
+- A pre-commit hook blocks any staged file under those folders, any value from
+  my private-values list, and any real email address.
+- Tracing to LangSmith goes only through an anonymizer built from the same list.
+- Before any LLM call, my profile is minimised (no contact details, salary or
+  EEO answers) and masked again.
+
+Testing the guard on my own data found two real bugs: a phone number written
+without its country code, and salary amounts with commas, both slipped through.
+Both are fixed with tests.
+
+- **In the code:** `scripts/pii_guard.py`, `core/pii.py`, `core/tracing.py`, `triage/profile.py`; ADR-006, 007, 016.
+</details>
+
+### Trade-offs
+
+<details><summary><b>Why SQLite and not Postgres?</b></summary>
+
+One user on one Windows machine, and a constraint I verified early: async
+Playwright needs Windows' Proactor event loop, and async psycopg can't run on
+it. SQLite with WAL needs no server, and LangGraph has SQLite checkpointers and
+caches. I keep the domain record separate from graph checkpoints, so old
+checkpoints can be pruned without losing history. Postgres is the documented
+upgrade path.
+
+- **In the code:** ADR-009, `core/db.py`, `apply/driver.py` (`prune`).
+</details>
+
+<details><summary><b>Why keep job descriptions out of graph state?</b></summary>
+
+Size and privacy. A sweep sees ~135 MB of text. In state, it would be in every
+trace and in every checkpoint. So each parallel task writes its postings to the
+database and returns only counts, and later graphs read text by id. The cost is
+that the map step has a side effect, which is why the write is idempotent.
+
+- **In the code:** ADR-011.
+</details>
+
+<details><summary><b>What would you do differently, or what are the limitations?</b></summary>
+
+- The eval set is small and fictional. Real labels from my approve/reject
+  decisions are now being recorded.
+- The judge leans lenient and costs the most.
+- The same role posted on two sources isn't de-duplicated yet.
+- Board discovery checks that a board exists, not that it's relevant.
+- The rules are regex-heavy and need maintenance. That's exactly why they only
+  filter, and the LLM handles meaning.
+- Tailoring, screening answers and form filling are still placeholders inside
+  the application thread.
+</details>
+
+<details><summary><b>How would you scale this to many users or a million postings?</b></summary>
+
+- Postgres for the domain data, checkpoints and store, and run the graphs on
+  LangGraph's server (`langgraph.json` already defines them).
+- Per-user settings and profiles in the database instead of files.
+- Embeddings to pre-filter before any LLM call, and the provider's batch API
+  for the fit assessments.
+- Shared caches keyed by posting, reused where the profile hash matches.
+- Per-provider rate limits shared by workers, and a queue for resume requests
+  when a thread is leased.
+
+**Likely follow-up:** "What breaks first?" The single SQLite writer and the
+in-memory rate limiter.
+</details>
+
+---
+
+## Built vs planned
+
+Say "built" only for M0–M3. Describe the rest as the design you're
+implementing next.
+
+| Milestone | What | Status |
+|---|---|---|
+| M0 | Project setup, model roles, budget, privacy guards, a summary graph with a judge loop | built |
+| M1 | Discover graph: parallel fetching, source health, board discovery | built |
+| M2 | Triage graph: rules, LLM fit, judge, cache, eval set | built |
+| M3 | Application thread per job: checkpointer, `interrupt()` for review and approval, CLI resume, history (tailoring, answers and form filling are placeholders) | built |
+| M4–M5 | Screening-answer bank (Store with embeddings); résumé tailoring with a fact-check loop | next |
+| M6–M7 | Filling and submitting forms after approval (browser), a form agent, Naukri | planned |
+| M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
+
+---
+
+## Before the interview
+
+**Run it yourself**
+
+- `uv run jobhunt discover`, then `uv run jobhunt triage`
+- `uv run jobhunt show <id>` on one qualified and one skipped job
+- `uv run jobhunt apply --top 1`, then `review`, `approve` and `history` on it
+- `uv run langgraph dev` and watch a graph in Studio
+- `uv run pytest`, and know what two of the graph tests prove
+
+**Read, in this order**
+
+- [walkthrough.md](walkthrough.md): one job's journey through the code
+- `src/jobhunt/playground/jd_summary.py`: the whole Graph API in 150 lines
+- `discover/graph.py`, `triage/graph.py`, `apply/graph.py`
+- ADR-012, 014, 015 and 020: the decisions you'll be asked about most
+
+**Rehearse a live change**
+
+- Change `qualify_at` in `data/preferences.toml`, re-run triage, and explain why it cost $0.
+- Add a job board to `data/boards.json` and fetch only it with `--only`.
+- Explain what breaks if you remove the `results` reducer.

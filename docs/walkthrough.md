@@ -27,8 +27,10 @@ flowchart LR
 - **triage** cuts them down to a few dozen with **free rules first**, then
   asks an **LLM for facts** about fit, lets **code** compute the verdict, and
   asks a **second LLM (judge)** only about borderline cases.
-- The two graphs never call each other. **They share the database.** That
-  keeps each one replaceable, and that is why the CLI can run them separately.
+- **application** (M3) runs one checkpointed thread per job attempt that
+  **pauses for your decision** and is resumed by a later command.
+- The graphs never call each other. **They share the database.** That keeps
+  each one replaceable, and that is why the CLI can run them separately.
 
 ## 2. The layers
 
@@ -149,7 +151,38 @@ Command: `uv run jobhunt triage` → `cli.triage()`. It compiles
 To see the result for one job: `uv run jobhunt show <id>` prints its rule
 evidence, each requirement with the profile evidence, and the judge's reasoning.
 
-## 6. Cross-cutting pieces
+## 6. Application: from a verdict to your decision (M3)
+
+Command: `uv run jobhunt apply --top 3`, later `approve <#>` — **separate
+processes**, connected only by `state/checkpoints.db` and the `applications` table.
+
+1. **`cli.apply`** picks qualified jobs without an application
+   (`ApplicationStore.candidates`) within today's cap, and for each calls
+   `driver.start()` ([apply/driver.py](../src/jobhunt/apply/driver.py)) inside
+   `open_graph()` (the graph compiled with `AsyncSqliteSaver`).
+2. **`driver.start`** creates the row (`ApplicationStore.create`: attempt `n`,
+   thread `job:<id>:<n>`; the unique index refuses a second open attempt) and
+   `_run()`s it: take the lease → `graph.ainvoke(..., durability="sync")` →
+   copy the thread's position from `aget_state()` into the row → release.
+3. **The graph** ([apply/nodes.py](../src/jobhunt/apply/nodes.py)):
+   `load_job` → `route_after_load` (qualified → `["tailor", "answers"]`, else
+   `review` pauses) → the join `add_edge(["tailor","answers"], "prepare")` →
+   `prepare` builds the packet and its hash → **`approve`** calls
+   `interrupt(payload, response_schema=Decision)`: the thread is saved and the
+   process exits.
+4. **`jobhunt pending`** reads waiting rows (SQL only). **`jobhunt approve 1`**
+   reads the payload from the checkpoint (`waiting_payload`), shows it, then
+   `driver.decide()` resumes with `Command(resume={"decision", "note",
+   "packet_hash"})`. `approve` re-runs from its first line; `interrupt()` now
+   returns the validated `Decision`.
+5. **`submit`** checks the approval's packet hash and that both the thread and
+   the run are `live` (never, in M3) → `approved_dry_run`; **`record`** writes
+   the outcome to the row.
+
+If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
+`jobhunt history <#> [--at <checkpoint>]` (read-only time travel).
+
+## 7. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -162,7 +195,7 @@ evidence, each requirement with the profile evidence, and the judge's reasoning.
 | Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py) | the profile is minimised and masked before any LLM call |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
 
-## 7. How it is tested
+## 8. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -178,7 +211,7 @@ evidence, each requirement with the profile evidence, and the judge's reasoning.
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 8. Where to change things
+## 9. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -188,7 +221,7 @@ evidence, each requirement with the profile evidence, and the judge's reasoning.
 | swap a model | `data/models.toml` `[roles.judge] model = "provider:model"` | `pytest -m live`, `jobhunt eval-triage` |
 | change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval-triage` before a real run |
 
-## 9. Suggested reading order
+## 10. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -198,6 +231,9 @@ evidence, each requirement with the profile evidence, and the judge's reasoning.
    [triage/nodes.py](../src/jobhunt/triage/nodes.py), then
    [triage/prompts.py](../src/jobhunt/triage/prompts.py) and
    [triage/verdict.py](../src/jobhunt/triage/verdict.py).
-4. [core/context.py](../src/jobhunt/core/context.py) and
+4. [apply/graph.py](../src/jobhunt/apply/graph.py), then
+   [apply/nodes.py](../src/jobhunt/apply/nodes.py) and
+   [apply/driver.py](../src/jobhunt/apply/driver.py).
+5. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-5. Any test file next to what you just read.
+6. Any test file next to what you just read.

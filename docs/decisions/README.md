@@ -23,3 +23,6 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [015](ADR-015-llm-cache.md) | **LLM cache** via `CachePolicy` + `SqliteCache`; pure LLM nodes; failures raised, never cached | M2 |
 | [016](ADR-016-profile-minimisation.md) | **The LLM sees a minimised, masked profile** (`data/profile.md`) | M2 |
 | [017](ADR-017-home-country-gates.md) | **Configurable home country** for the gates; personal tuning in `data/preferences.toml` | M2 |
+| [018](ADR-018-thread-per-attempt.md) | **One top-level thread per application attempt**, `durability="sync"`, history read-only | M3 |
+| [019](ADR-019-applications-table-leases.md) | **`applications` table mirrors each thread**; leases stop two processes advancing one thread | M3 |
+| [020](ADR-020-approval-binding.md) | **Approval bound to a packet hash**; mode fixed in state; validated human answers | M3 |

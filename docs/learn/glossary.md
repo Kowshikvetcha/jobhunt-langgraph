@@ -33,11 +33,15 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Funnel** (this repo) | Cheapest filter first: title regex → other rules → LLM → judge, each stage seeing only what the previous one passed. (M2) |
 | **Prompt version** | A constant (`PROMPT_VERSION`) bumped whenever a prompt or schema changes; part of cache keys and verdict stamps so old answers are not reused. (M2) |
 | **Eval set** | A small labelled set of inputs with expected outputs, re-run after every prompt or model change (`jobhunt eval-triage`). (M2; LangSmith datasets in M10) |
-| **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver`). Enables pause/resume, crash recovery and time travel. (M3) |
-| **Thread** | One persisted execution history, identified by `thread_id`. Here: one per job application attempt. (M3) |
-| **Durability** | When checkpoints are written: `"exit"`, `"async"` or `"sync"`. (M3) |
-| **Interrupt** | `interrupt(payload)` pauses a thread and hands `payload` to a human; `Command(resume=value)` continues it. (M3) |
-| **Time travel** | Inspect past checkpoints (`get_state_history`) and replay or fork from one. (M3) |
+| **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver` on `state/checkpoints.db`). Enables pause/resume, crash recovery and time travel. (M3) |
+| **Thread** | One persisted execution history, identified by `thread_id`. Here: one per job application attempt, `job:<id>:<n>`. (M3) |
+| **StateSnapshot** | What `aget_state(config)` returns: `values`, `next` (nodes to run), `interrupts`, `metadata`, `config` (with `checkpoint_id`). (M3) |
+| **Durability** | When checkpoints are written: `"exit"`, `"async"` (default) or `"sync"` (before the next step; used for applications). (M3) |
+| **Interrupt** | `interrupt(payload, response_schema=Model)` pauses a thread and hands `payload` to a human; `Command(resume=value)` continues it. The paused node re-runs from its start. (M3) |
+| **Resume with `None`** | `ainvoke(None, config)`: no new input, carry on from the last checkpoint (crash recovery). (M3) |
+| **Time travel** | Inspect past checkpoints (`aget_state_history`); **replay** from one (recorded answers replay too) or **fork** with `aupdate_state` (a new branch). (M3) |
+| **Join** | `add_edge(["a", "b"], "c")`: `c` runs once both `a` and `b` have finished. (M3) |
+| **Lease** | A time-limited claim on a thread, taken with a conditional SQL UPDATE, so two processes never advance it at once. (M3) |
 | **Store** | Long-term memory shared across threads (namespaced key–value, optional vector search). Our answer bank. (M4) |
 | **Subgraph** | A compiled graph used as a node of another graph. (M4, M5) |
 | **Tool** | A function a model may choose to call (`@tool`). (M6c) |

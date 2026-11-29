@@ -1,7 +1,8 @@
 """The `jobhunt` command line (Typer + Rich).
 
 M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
-M2: triage, jobs --status, show.  Later milestones add apply, pending, approve, ...
+M2: triage, jobs --status, show, eval-triage.
+M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ DIAGRAM_GRAPHS = {
     "jd_summary": "jobhunt.playground.jd_summary:graph",
     "discover": "jobhunt.discover.graph:graph",
     "triage": "jobhunt.triage.graph:graph",
+    "application": "jobhunt.apply.graph:graph",
 }
 
 STATUS_STYLE = {"ok": "green", "empty": "dim", "not_found": "yellow", "error": "red"}
@@ -552,6 +554,244 @@ def show(job_id: Annotated[str, typer.Argument(help="A job id from `jobhunt jobs
         )
         for c in jv["corrections"]:
             console.print(f"  correction: {c}", highlight=False)
+
+
+# ---------------------------------------------------------------------------
+# M3: application threads (pause for review/approval, resume from any process)
+# ---------------------------------------------------------------------------
+STAGE_STYLE = {"waiting": "yellow", "running": "cyan", "done": "green", "rejected": "dim",
+               "failed": "red"}  # fmt: skip
+
+
+def _app_runner(fn):
+    """Run `fn(services, graph)` inside one checkpointer connection and turn the
+    expected errors into readable messages."""
+    from jobhunt.apply.driver import Finished, NotWaiting, open_graph
+    from jobhunt.core.applications import AlreadyOpen, Busy
+
+    services = default_services()
+
+    async def go():
+        async with open_graph(services.settings) as graph:
+            return await fn(services, graph)
+
+    try:
+        return asyncio.run(go())
+    except (AlreadyOpen, Busy, Finished, NotWaiting, KeyError) as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+
+def _print_app_line(a: dict) -> None:
+    style = STAGE_STYLE.get(a["stage"], "white")
+    what = a["waiting_kind"] if a["stage"] == "waiting" else (a["outcome"] or "")
+    console.print(
+        f"  #{a['id']:<4} [{style}]{a['stage']:<8}[/] {what:<18} {a['job_id']}", highlight=False
+    )
+    if a.get("last_error"):
+        console.print(f"        [red]{a['last_error'][:160]}[/]", highlight=False)
+
+
+def _print_payload(app: dict, payload: dict) -> None:
+    kind = payload.get("kind")
+    console.print(f"[bold]#{app['id']}[/] {app['thread_id']} — waiting for your [yellow]{kind}[/]")
+    job = payload.get("job") or payload.get("packet", {}).get("job", {})
+    console.print(f"[bold]{job.get('title')}[/] — {job.get('company')} ({job.get('location')})")
+    console.print(job.get("url", ""), highlight=False)
+    if kind == "review":
+        t = payload["triage"]
+        console.print(f"\n{payload['question']}")
+        fit = f", fit {t['fit_score']}/100" if t["fit_score"] is not None else ""
+        console.print(f"triage: {t['verdict']} ({t['reason_code']}){fit}")
+        for r in t.get("reasons", [])[:5]:
+            console.print(f"  - {r}", highlight=False)
+        if t.get("judge"):
+            console.print(f"judge: {t['judge']}", highlight=False)
+        return
+    p = payload["packet"]
+    t = p["triage"]
+    console.print(f"\nfit {t['fit_score']}/100 — {t['summary']}", highlight=False)
+    if t["gaps"]:
+        console.print(f"gaps: {'; '.join(t['gaps'])}", highlight=False)
+    console.print(f"channel: {p['channel']} · mode: [bold]{p['mode']}[/]")
+    console.print(f"résumé: {p['resume'].get('resume', p['resume']['status'])} "
+                  f"({p['resume']['status']}, {p['resume'].get('milestone', '')})")  # fmt: skip
+    console.print(f"answers: {len(p['answers']['items'])} ({p['answers']['status']}, "
+                  f"{p['answers'].get('milestone', '')})")  # fmt: skip
+    console.print(f"form: {p['form']['status']} ({p['form'].get('milestone', '')})")
+    console.print(f"packet [bold]{payload['packet_hash']}[/]")
+    if payload.get("error"):
+        console.print(f"[red]{payload['error']}[/]")
+
+
+@app.command()
+def apply(
+    job_ids: Annotated[list[str] | None, typer.Argument(help="Job ids to apply to.")] = None,
+    top: Annotated[
+        int, typer.Option(help="Start the N best qualified jobs without an application.")
+    ] = 0,
+) -> None:
+    """Start an application thread per job (dry run); each pauses for your decision."""
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        ids = list(job_ids or [])
+        if top:
+            left = services.settings.caps.portal_per_day - services.applications.opened_today()
+            if left <= 0:
+                console.print("[yellow]Today's application cap is reached.[/]")
+            ids += services.applications.candidates(min(top, max(left, 0)))
+        if not ids:
+            console.print("Nothing to start (give job ids, or --top N).")
+        for job_id in ids:
+            app = await driver.start(services, graph, job_id)
+            _print_app_line(app)
+        if ids:
+            console.print("[dim]Next: `uv run jobhunt pending`, then `review` / `approve` / "
+                          "`reject` <#>[/]")  # fmt: skip
+
+    _app_runner(run)
+
+
+@app.command()
+def pending() -> None:
+    """Application threads waiting for your decision (read from the database)."""
+    services = default_services()
+    rows = services.applications.listing(stages=("waiting",))
+    table = Table("#", "waiting for", "since", "fit", "title", "company", "location")
+    for a in rows:
+        table.add_row(
+            str(a["id"]), a["waiting_kind"], (a["waiting_since"] or "")[:16],
+            "-" if a["fit_score"] is None else str(a["fit_score"]),
+            a["title"], a["company"], a["location"],
+        )  # fmt: skip
+    console.print(table)
+    if not rows:
+        console.print("Nothing waiting. Start some with `uv run jobhunt apply --top 3`.")
+
+
+@app.command()
+def review(app_id: Annotated[int, typer.Argument(help="Application number (#).")]) -> None:
+    """Show what a paused application is waiting for."""
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        app = services.applications.get(app_id)
+        _print_payload(app, await driver.waiting_payload(graph, app))
+
+    _app_runner(run)
+
+
+def _decide(app_id: int, decision: str, note: str, yes: bool) -> None:
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        app = services.applications.get(app_id)
+        payload = await driver.waiting_payload(graph, app)
+        _print_payload(app, payload)
+        if not yes and not typer.confirm(f"\n{decision.capitalize()} #{app_id}?", default=False):
+            console.print("Nothing changed.")
+            return
+        done = await driver.decide(services, graph, app_id, decision, note)
+        console.print()
+        _print_app_line(done)
+
+    _app_runner(run)
+
+
+@app.command()
+def approve(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    note: Annotated[str, typer.Option(help="Why (kept with the decision).")] = "",
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask to confirm.")] = False,
+) -> None:
+    """Approve what an application is waiting for (continue a review, or the packet)."""
+    _decide(app_id, "approve", note, yes)
+
+
+@app.command()
+def reject(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    note: Annotated[str, typer.Option(help="Why (kept with the decision).")] = "",
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask to confirm.")] = False,
+) -> None:
+    """Reject: the application ends here."""
+    _decide(app_id, "reject", note, yes)
+
+
+@app.command("continue")
+def continue_cmd(app_id: Annotated[int, typer.Argument(help="Application number (#).")]) -> None:
+    """Carry on an application that stopped on an error, from its last checkpoint."""
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        _print_app_line(await driver.continue_(services, graph, app_id))
+
+    _app_runner(run)
+
+
+@app.command()
+def threads(
+    all_: Annotated[bool, typer.Option("--all", help="Include finished attempts.")] = False,
+) -> None:
+    """Application attempts and where each one is."""
+    services = default_services()
+    stages = None if all_ else ("running", "waiting")
+    rows = services.applications.listing(stages=stages, limit=200)
+    table = Table("#", "stage", "waiting / outcome", "updated", "title", "company", "thread")
+    for a in rows:
+        style = STAGE_STYLE.get(a["stage"], "white")
+        table.add_row(
+            str(a["id"]), f"[{style}]{a['stage']}[/]",
+            a["waiting_kind"] if a["stage"] == "waiting" else (a["outcome"] or ""),
+            a["updated_at"][:16], a["title"], a["company"], a["thread_id"],
+        )  # fmt: skip
+    console.print(table)
+
+
+@app.command()
+def history(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    at: Annotated[str | None, typer.Option(help="Show the state at this checkpoint id.")] = None,
+) -> None:
+    """The thread's checkpoints, newest first (time travel, read-only)."""
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        app = services.applications.get(app_id)
+        if at:
+            values = await driver.state_at(graph, app, at)
+            for line in values.get("events", []):
+                console.print(f"  {line}", highlight=False)
+            console.print_json(
+                data={k: values.get(k) for k in ("review", "approval", "outcome", "packet_hash")}
+            )
+            return
+        table = Table("step", "source", "next", "waiting", "created", "checkpoint id")
+        for h in await driver.history(graph, app):
+            table.add_row(
+                str(h["step"]), h["source"] or "", ", ".join(h["next"]) or "(end)",
+                ", ".join(h["waiting"]), (h["created_at"] or "")[:19], h["checkpoint_id"],
+            )  # fmt: skip
+        console.print(table)
+
+    _app_runner(run)
+
+
+@app.command("prune-threads")
+def prune_threads(
+    days: Annotated[
+        int, typer.Option(help="Delete checkpoints of attempts ended this long ago.")
+    ] = 30,
+) -> None:
+    """Delete old checkpoints of finished attempts (their records stay)."""
+    from jobhunt.apply import driver
+
+    async def run(services, graph):
+        pruned = await driver.prune(services, graph, days)
+        console.print(f"pruned the checkpoints of {len(pruned)} finished attempt(s)")
+
+    _app_runner(run)
 
 
 @app.command()

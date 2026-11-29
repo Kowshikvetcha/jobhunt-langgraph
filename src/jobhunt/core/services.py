@@ -15,6 +15,7 @@ import asyncio
 import functools
 from dataclasses import dataclass
 
+from jobhunt.core.applications import ApplicationStore
 from jobhunt.core.budget import BudgetTracker
 from jobhunt.core.db import open_domain_db
 from jobhunt.core.env import EnvReport, activate_project_env
@@ -31,6 +32,7 @@ class Services:
     budget: BudgetTracker
     jobs: JobsRepo | None = None
     triage: TriageStore | None = None
+    applications: ApplicationStore | None = None
     env: EnvReport | None = None
 
 
@@ -54,6 +56,8 @@ def build_services() -> Services:
         budget=budget,
         jobs=jobs,
         triage=TriageStore(jobs),
+        # its own connection, default synchronous=FULL (see core/applications.py)
+        applications=ApplicationStore(open_domain_db(settings.paths.domain_db)),
         env=env,
     )
 

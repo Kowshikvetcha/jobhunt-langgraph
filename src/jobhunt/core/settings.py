@@ -168,6 +168,10 @@ class Paths(BaseModel):
     def llm_cache_db(self) -> Path:
         return self.state / "llm_cache.db"
 
+    @property
+    def checkpoints_db(self) -> Path:
+        return self.state / "checkpoints.db"
+
 
 class AppSettings(BaseModel):
     paths: Paths

@@ -42,8 +42,14 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Time travel** | Inspect past checkpoints (`aget_state_history`); **replay** from one (recorded answers replay too) or **fork** with `aupdate_state` (a new branch). (M3) |
 | **Join** | `add_edge(["a", "b"], "c")`: `c` runs once both `a` and `b` have finished. (M3) |
 | **Lease** | A time-limited claim on a thread, taken with a conditional SQL UPDATE, so two processes never advance it at once. (M3) |
-| **Store** | Long-term memory shared across threads (namespaced key–value, optional vector search). Our answer bank. (M4) |
-| **Subgraph** | A compiled graph used as a node of another graph. (M4, M5) |
+| **Store** | Long-term memory shared across threads: JSON documents under a namespace and key, with optional search by meaning. Given to `compile(store=...)`, read in nodes as `runtime.store`. Our answer bank (`state/store.db`). (M4) |
+| **Namespace** (Store) | A tuple of strings grouping Store items, like a folder: `("answers", <embedding model>)`. Labels may not contain `.`. (M4) |
+| **Embedding index** | The Store's config for search by meaning: `dims`, `embed` (an `Embeddings` model) and the fields to embed (`text_fields` for the SQLite store). `asearch(ns, query=...)` returns items with a similarity score. (M4) |
+| **Long-term vs short-term memory** | Short-term: a thread's own state, saved by the checkpointer. Long-term: the Store, shared by every thread. (M4) |
+| **Subgraph** | A compiled graph used as a node of another graph. Compiled without a checkpointer, it is saved in the parent's thread; its input/output schemas decide which keys cross over; an interrupt inside it pauses the parent. (M4, M5) |
+| **xray** | `get_graph(xray=1)`: draw a graph with its subgraphs' own nodes inside them. (M4) |
+| **Batched interrupt** (this repo) | Collect every open question first (fan-in), then pause once with all of them, instead of pausing in each parallel task. (M4) |
+| **Facts file** (this repo) | `data/facts.toml`: confirmed answers about you (identity, work, authorization, salary, self-identification, skill years) that rules answer from; never sent to an LLM. (M4) |
 | **Tool** | A function a model may choose to call (`@tool`). (M6c) |
 | **Agent / `create_agent`** | An LLM in a loop that calls tools until it decides it is done. (M6c) |
 | **Middleware** | Hooks around an agent's model/tool calls (limits, human approval, summarization). (M6c) |

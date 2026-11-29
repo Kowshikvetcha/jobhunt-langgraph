@@ -10,9 +10,9 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | `jd_summary` (playground) | none | Learning graph: summarize a JD, judge loop | ✅ M0 |
 | `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions | ✅ M1 |
 | `triage` | none (one-shot run) | Title gate → rule gates → LLM fit facts (cached) → code verdict → judge on borderline (cached); verdicts in `triage` | ✅ M2 |
-| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ answers → prepare → **approve pause** → submit (dry run) → record. Tailor/answers/form are stubs until M4–M6 | ✅ M3 (skeleton) |
+| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ answers → prepare → **approve pause** → submit (dry run) → record. Tailor and the form filler are stubs until M5–M6 | ✅ M3, answers M4 |
 | `tailor` (subgraph) | in application | rewrite → judge fact-check → loop ≤ 2 → PDF | M5 |
-| `answers` (subgraph) | in application | rules → answer bank (Store) → LLM proposal → judge → one batched question to you | M4 |
+| `answers` (subgraph) | in application (parent's checkpointer and store) | read the form → per question (`Send`): rules over `data/facts.toml` → answer bank (Store) → `fast` proposal + `judge` check → **one pause** for what is left → your answers saved to the bank | ✅ M4 |
 | `form_agent` | inside a node, stateless | `create_agent` mapping unknown form fields to approved answer keys; no submit tool | M6c |
 | `tracker` | one per run | Gmail → classify → match to job → outcomes | M8 |
 
@@ -47,7 +47,7 @@ flowchart TB
         HC[(http_cache.db - M1)]
         LC[(llm_cache.db - M2)]
         CK[(checkpoints.db - M3 application threads)]
-        ST[(store.db - M4)]
+        ST[(store.db - M4 answer bank, vector index)]
     end
     CLI --> G
     WEB --> G
@@ -58,7 +58,7 @@ flowchart TB
     JOB --> DOM
     HTTP --> HC
     G --> CK
-    G -.-> ST
+    G --> ST
     G --> LC
 ```
 
@@ -81,13 +81,14 @@ flowchart TB
 | Path | Contents |
 |---|---|
 | `config/` | Public, neutral settings and model roles |
-| `data/` (gitignored) | Personal profile, résumé, preferences, private values |
+| `data/` (gitignored) | Personal profile, résumé, preferences, facts (`facts.toml`), private values |
 | `samples/` | Synthetic data for tests, demos, Studio |
 | `state/` (gitignored) | SQLite databases and generated artifacts |
 | `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII |
 | `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction) |
 | `src/jobhunt/triage/` | triage graph: `rules.py` (ported gates), `prompts.py`, `verdict.py`, `profile.py`, `evaluation.py`, `state.py`, `nodes.py`, `graph.py` |
-| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/continue/history/prune) |
+| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store) |
+| `src/jobhunt/answers/` | answers subgraph: `facts.py` (`data/facts.toml` model), `questions.py` (reading forms), `resolvers.py` (rules, option fitting), `bank.py` (the Store), `prompts.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
 | `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |
 | `docs/learn/` | concept chapters; `docs/decisions/` ADRs; `docs/graphs/` generated diagrams |

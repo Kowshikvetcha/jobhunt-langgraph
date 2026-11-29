@@ -98,3 +98,10 @@ judge_borderline = true
 max_jd_chars = 6000  # job description is trimmed to its requirements section
 max_concurrency = 8
 cache_days = 30      # LLM results are cached (state/llm_cache.db) for this long
+
+[answers]
+# Screening questions (M4, ADR-021/022). Order per question: rules over
+# data/facts.toml -> your saved answers (state/store.db) -> an LLM proposal the
+# judge must confirm -> ask you.
+bank_min_score = 0.85  # reuse a saved answer for a DIFFERENT wording only at this similarity or above
+llm = true             # never used for legal, salary or self-identification questions

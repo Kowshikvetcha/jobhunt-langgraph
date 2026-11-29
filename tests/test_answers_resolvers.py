@@ -1,0 +1,139 @@
+"""answers/resolvers.py: rules over confirmed facts, and the strict option matcher."""
+
+from __future__ import annotations
+
+import pytest
+
+from jobhunt.answers.facts import Facts
+from jobhunt.answers.resolvers import CONSENT, DECLINE, RESUME, Ask, Resolved, match_option, resolve
+from jobhunt.core.settings import TriageGates, TriageSettings
+from jobhunt.triage.rules import GateConfig
+
+CFG = GateConfig.from_settings(
+    TriageSettings(gates=TriageGates(home_names=["india"], home_places=["bengaluru", "pune"]))
+)
+FACTS = Facts(
+    identity={"first_name": "Jane", "last_name": "Example", "email": "jane@example.com",
+              "phone": "555 0100", "city": "Pune", "linkedin": "https://linkedin.com/in/jane"},
+    work={"years_experience": "5", "currently_working": "Yes", "current_company": "Example Co",
+          "notice_days": "30"},
+    work_authorization={"home": {"authorized": "Yes", "sponsorship": "No"},
+                        "foreign": {"authorized": "No", "sponsorship": "Yes"}},
+    salary={"current": "18,00,000 INR", "expected_home": "25,00,000 INR",
+            "expected_foreign": "", "home_currency": "INR", "foreign_currency": "USD"},
+    eeo={"mode": "decline"},
+    skills={"years": {"mlops": "4"}, "unlisted_years": ""},
+)  # fmt: skip
+PROFILE = "Python, PySpark, Databricks, MLflow, Airflow, SQL. 5 years."
+JOB_HOME = {"location": "Pune, India", "source": "greenhouse"}
+JOB_US = {"location": "Remote - USA", "source": "lever"}
+
+
+def q(label: str, kind: str = "text", options: list[str] | None = None, **kw) -> dict:
+    return {"id": "x", "label": label, "required": True, "kind": kind, "options": options or [],
+            "section": kw.pop("section", "custom"), **kw}  # fmt: skip
+
+
+def answer(label: str, job: dict = JOB_HOME, **kw):
+    return resolve(q(label, **kw), FACTS, job, CFG, PROFILE)
+
+
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [
+        ("First Name", "Jane"),
+        ("Last Name", "Example"),
+        ("Email", "jane@example.com"),
+        ("Phone", "555 0100"),
+        ("LinkedIn Profile Link", "https://linkedin.com/in/jane"),
+        ("What is your current location?", "Pune"),
+        ("What is current/ last payroll company name?", "Example Co"),
+        ("Are you currently working?", "Yes"),
+        ("How did you hear about this job?", "Company website"),
+        ("What is your official notice period?", "30 days"),
+        ("How soon you can join us?", "Within 30 days"),
+        ("Can you join in 15-20 days?", "No"),
+        ("Can you join within 45 days?", "Yes"),
+    ],
+)
+def test_facts_answer_plain_questions(label, expected):
+    got = answer(label)
+    assert isinstance(got, Resolved) and got.answer == expected
+
+
+def test_legal_questions_are_jurisdiction_aware():
+    assert answer("Are you legally authorized to work in India?").answer == "Yes"
+    assert answer("Will you require visa sponsorship?").answer == "No"  # job is in India
+    assert answer("Will you require visa sponsorship?", job=JOB_US).answer == "Yes"
+    assert answer("Are you authorized to work in the United States?").answer == "No"
+    unknown = answer("Will you require sponsorship?", job={"location": "Remote"})
+    assert isinstance(unknown, Ask) and unknown.sensitive
+    assert isinstance(answer("Have you ever been convicted of a crime?"), Ask)
+
+
+def test_salary_reads_exactly_one_fact():
+    assert answer("What is your Current CTC (Fixed and Var)?").answer == "18,00,000 INR"
+    assert answer("What is your Expected CTC in terms of INR?").answer == "25,00,000 INR"
+    assert isinstance(answer("Expected salary in USD?"), Ask)  # no foreign figure
+    assert isinstance(answer("Current salary in EUR?"), Ask)  # currency mismatch
+    assert isinstance(answer("What salary do you want?"), Ask)  # current or expected?
+
+
+def test_years_and_skills():
+    assert answer("How many years of experience do you have in overall?").answer == "5"
+    assert answer("How many years of experience do you have with Databricks?").answer == "5"
+    assert answer("How many years of experience in MLOps?").answer == "4"  # override
+    assert answer("Do you have 3+ years of Python experience?").answer == "Yes"
+    assert answer("Do you have 7+ years of Python experience?").answer == "No"
+    k8s = answer("How many years of experience do you have with Kubernetes?")
+    assert isinstance(k8s, Ask) and "not on your profile" in k8s.why
+    assert answer("Do you have experience in Python?").answer == "Yes"
+    assert answer("Do you have experience in Rust?") is None  # unknown: bank or LLM may try
+
+
+def test_eeo_consent_files():
+    gender = q("Gender", "select", ["Male", "Female", "Decline to self-identify"], section="eeo")
+    assert resolve(gender, FACTS, JOB_HOME, CFG, PROFILE).answer == DECLINE
+    assert answer("Capco Job Candidate Privacy Notice Acknowledgement").answer == CONSENT
+    assert answer("Resume/CV", kind="file").answer == RESUME
+    assert answer("Cover Letter", kind="file") is None
+
+
+def test_no_rule_returns_none_and_missing_facts_ask():
+    assert answer("What is your preferred location?") is None
+    empty = resolve(q("Email"), Facts(), JOB_HOME, CFG, PROFILE)
+    assert isinstance(empty, Ask) and not empty.sensitive
+
+
+@pytest.mark.parametrize(
+    ("options", "want", "expected"),
+    [
+        (["Yes", "No"], "yes", "Yes"),
+        (["Yes - I will need sponsorship now", "No"], "No", "No"),  # never a substring
+        (["No, I do not need sponsorship", "Yes"], "No", "No, I do not need sponsorship"),
+        (["0-2 Years", "2-4 Years", "4-6 Years", "6+ Years"], "5", "4-6 Years"),
+        (["0-2", "3-5", "5+"], "5", "5+"),  # "5+" normalises to "5": exact wins
+        # a shared boundary: years you HAVE take the range starting there,
+        # days you WAIT take the range ending there (real Greenhouse options)
+        (["0-5 years", "5-10 years"], "5", "5-10 years"),
+        (["0-3yrs", "3-5yrs", "5-7yrs", "13yrs+"], "5", "5-7yrs"),
+        (["0-1yr", "1-2yrs", "3-4yrs", "4yrs+"], "5", "4yrs+"),
+        (["10-13yrs", "13yrs+"], "13", "13yrs+"),
+        (
+            ["Immediate", "15 Days - 30 days", "30 Days - 45 days", "90days+"],
+            "Within 30 days",
+            "15 Days - 30 days",
+        ),  # fmt: skip
+        (["60 days - 90 days", "90days+"], "90 days", "60 days - 90 days"),
+        (["0-5", "3-8"], "4", None),  # an overlap that is not a boundary: ambiguous
+        (["Immediate", "15 days", "30 days", "60 days"], "Within 30 days", "30 days"),
+        (["Immediate joiner", "30 days"], "Immediately", "Immediate joiner"),
+        (["Male", "Female", "I don't wish to answer"], DECLINE, "I don't wish to answer"),
+        (["Acknowledged"], CONSENT, "Acknowledged"),
+        (["I agree", "I do not agree"], CONSENT, "I agree"),
+        (["India (+91)", "United States (+1)"], "India", "India (+91)"),
+        (["Pune", "Mumbai"], "Delhi", None),
+    ],
+)
+def test_match_option(options, want, expected):
+    assert match_option(options, want) == expected

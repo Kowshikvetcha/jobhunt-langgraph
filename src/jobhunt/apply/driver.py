@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from langgraph.store.sqlite.aio import AsyncSqliteStore
 from langgraph.types import Command
 
 from jobhunt.apply.graph import GRAPH_VERSION, build
@@ -41,11 +42,43 @@ class Finished(Exception):
 
 
 @asynccontextmanager
-async def open_graph(settings: AppSettings) -> AsyncIterator[Any]:
-    """The application graph compiled with the persistent checkpointer."""
+async def open_store(services: Any) -> AsyncIterator[AsyncSqliteStore]:
+    """The answer bank: LangGraph's Store on state/store.db, with a vector index.
+
+    LEARN: `index` tells the Store how to embed what you save (the "question"
+    field, with the `embeddings` role) so asearch(query=...) can find items by
+    meaning. sqlite-vec does the vector search inside SQLite.
+    """
+    settings: AppSettings = services.settings
     settings.paths.state.mkdir(parents=True, exist_ok=True)
-    async with AsyncSqliteSaver.from_conn_string(str(settings.paths.checkpoints_db)) as saver:
-        yield build().compile(checkpointer=saver, name="application")
+    embeddings = await asyncio.to_thread(services.models.embeddings)
+    index = {
+        "dims": services.models.config("embeddings").dims,
+        "embed": embeddings,
+        # The SQLite store reads "text_fields" (the generic IndexConfig says
+        # "fields"); an unknown key is ignored silently and the WHOLE value is
+        # embedded, answer and all. bank.save() also passes index= explicitly.
+        "text_fields": ["question"],
+    }
+    async with AsyncSqliteStore.from_conn_string(
+        str(settings.paths.store_db), index=index
+    ) as store:
+        await store.setup()
+        yield store
+
+
+@asynccontextmanager
+async def open_graph(services: Any) -> AsyncIterator[Any]:
+    """The application graph compiled with the persistent checkpointer AND store."""
+    settings: AppSettings = services.settings
+    settings.paths.state.mkdir(parents=True, exist_ok=True)
+    async with (
+        AsyncSqliteSaver.from_conn_string(str(settings.paths.checkpoints_db)) as saver,
+        open_store(services) as store,
+    ):
+        # LEARN: compile(store=...) makes the store available to every node,
+        # subgraphs included, as `runtime.store`.
+        yield build().compile(checkpointer=saver, store=store, name="application")
 
 
 def thread_config(app: dict[str, Any], checkpoint_id: str | None = None) -> dict[str, Any]:
@@ -80,7 +113,9 @@ async def _sync_row(services: Any, graph: Any, app: dict[str, Any]) -> None:
         await asyncio.to_thread(store.update, app["id"], last_error=None)
 
 
-async def _run(services: Any, graph: Any, app: dict[str, Any], inputs: Any) -> dict[str, Any]:
+async def _run(
+    services: Any, graph: Any, app: dict[str, Any], inputs: Any, http: Any = None
+) -> dict[str, Any]:
     store = services.applications
     owner = lease_owner()
     if not await asyncio.to_thread(store.take_lease, app["id"], owner):
@@ -94,7 +129,7 @@ async def _run(services: Any, graph: Any, app: dict[str, Any], inputs: Any) -> d
             await graph.ainvoke(
                 inputs,
                 thread_config(app),
-                context=AppContext(services=services, mode=app["mode"]),
+                context=AppContext(services=services, mode=app["mode"], http=http),
                 durability="sync",
             )
         except Exception as exc:
@@ -114,11 +149,13 @@ async def _run(services: Any, graph: Any, app: dict[str, Any], inputs: Any) -> d
 # --------------------------------------------------------------------------
 # start / decide / continue
 # --------------------------------------------------------------------------
-async def start(services: Any, graph: Any, job_id: str, mode: str = "dry_run") -> dict[str, Any]:
+async def start(
+    services: Any, graph: Any, job_id: str, mode: str = "dry_run", *, http: Any = None
+) -> dict[str, Any]:
     """New attempt -> new thread "job:<id>:<n>"; runs until the first pause or the end."""
     app = await asyncio.to_thread(services.applications.create, job_id, mode, GRAPH_VERSION)
     return await _run(
-        services, graph, app, {"job_id": job_id, "mode": mode, "application_id": app["id"]}
+        services, graph, app, {"job_id": job_id, "mode": mode, "application_id": app["id"]}, http
     )
 
 
@@ -138,6 +175,7 @@ async def decide(
     note: str = "",
     *,
     packet_hash: str | None = None,
+    http: Any = None,
 ) -> dict[str, Any]:
     """Resume a paused thread with your decision ("approve" or "reject").
 
@@ -148,15 +186,40 @@ async def decide(
     if app["stage"] in TERMINAL_STAGES:
         raise Finished(f"application #{app_id} has ended ({app['outcome']})")
     payload = await waiting_payload(graph, app)
+    if payload.get("kind") == "questions":
+        if decision != "reject":
+            raise NotWaiting(
+                f"application #{app_id} is waiting for answers: use `jobhunt answer {app_id}`"
+            )
+        # Rejecting at the questions pause gives up this application.
+        return await _run(
+            services, graph, app, Command(resume={"answers": {}, "abandon": True}), http
+        )
     value: dict[str, Any] = {"decision": decision, "note": note}
     if payload.get("kind") == "approve":
         value["packet_hash"] = payload["packet_hash"] if packet_hash is None else packet_hash
     # LEARN: Command(resume=value) answers the pending interrupt(); the paused
     # node runs again from its start and interrupt() returns `value`.
-    return await _run(services, graph, app, Command(resume=value))
+    return await _run(services, graph, app, Command(resume=value), http)
 
 
-async def continue_(services: Any, graph: Any, app_id: int) -> dict[str, Any]:
+async def answer_questions(
+    services: Any, graph: Any, app_id: int, answers: dict[str, Any], *, http: Any = None
+) -> dict[str, Any]:
+    """Resume the answers subgraph's pause with your answers ({question id: answer}).
+
+    The resume goes to the PARENT thread; LangGraph routes it to the pending
+    interrupt inside the subgraph (chapter 10)."""
+    app = await asyncio.to_thread(services.applications.get, app_id)
+    if app["stage"] in TERMINAL_STAGES:
+        raise Finished(f"application #{app_id} has ended ({app['outcome']})")
+    payload = await waiting_payload(graph, app)
+    if payload.get("kind") != "questions":
+        raise NotWaiting(f"application #{app_id} is waiting for your {payload.get('kind')}")
+    return await _run(services, graph, app, Command(resume={"answers": answers}), http)
+
+
+async def continue_(services: Any, graph: Any, app_id: int, *, http: Any = None) -> dict[str, Any]:
     """Continue a thread that stopped on an error (or a crash) from its last checkpoint."""
     app = await asyncio.to_thread(services.applications.get, app_id)
     if app["stage"] in TERMINAL_STAGES:
@@ -166,7 +229,7 @@ async def continue_(services: Any, graph: Any, app_id: int) -> dict[str, Any]:
         raise NotWaiting(f"application #{app_id} is waiting for your decision, not stuck")
     # LEARN: invoking with None means "no new input: carry on from the last
     # checkpoint". Steps that already finished are not run again.
-    return await _run(services, graph, app, None)
+    return await _run(services, graph, app, None, http)
 
 
 # --------------------------------------------------------------------------
@@ -214,6 +277,7 @@ __all__ = [
     "Busy",
     "Finished",
     "NotWaiting",
+    "answer_questions",
     "continue_",
     "decide",
     "history",

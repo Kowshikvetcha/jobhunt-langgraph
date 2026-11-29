@@ -18,6 +18,7 @@ from jobhunt.apply import graph as graph_module
 from jobhunt.apply.driver import Finished, open_graph, thread_config
 from jobhunt.apply.nodes import submit
 from jobhunt.core.applications import AlreadyOpen, Busy
+from tests.fakes import BagOfWordsEmbeddings
 
 JOB = "greenhouse:acme:1"
 
@@ -26,8 +27,8 @@ def seed(services, job_id: str = JOB, verdict: str = "qualified") -> None:
     services.jobs.upsert_postings(
         [{"id": job_id, "source": "greenhouse", "external_id": job_id[-1], "title": "Data Engineer",
           "company": "Acme", "location": "Remote", "url": "https://boards.greenhouse.io/acme/jobs/1",
-          "jd": "Python and Spark.", "ats": "greenhouse", "board_token": "acme",
-          "ats_job_id": job_id[-1]}],
+          "jd": "Python and Spark.", "ats": None, "board_token": None,
+          "ats_job_id": None}],
         "d1",
     )  # fmt: skip
     services.triage.save(
@@ -40,28 +41,41 @@ def seed(services, job_id: str = JOB, verdict: str = "qualified") -> None:
     )  # fmt: skip
 
 
+FACTS = """
+[identity]
+first_name = "Jane"
+last_name = "Example"
+email = "jane@example.com"
+phone = "555 0100"
+linkedin = "https://linkedin.com/in/jane"
+"""
+
+
 @pytest.fixture
-def services(make_services):
-    s = make_services()
+def services(home, make_services):
+    # Every standard question is answered from facts: no questions pause, so
+    # these tests stay about the thread itself (the answers flow has its own).
+    (home / "data" / "facts.toml").write_text(FACTS, encoding="utf-8")
+    s = make_services(embeddings=BagOfWordsEmbeddings())
     seed(s)
     return s
 
 
 async def test_qualified_job_pauses_for_approval_then_finishes(services):
-    async with open_graph(services.settings) as graph:  # "process" 1: apply
+    async with open_graph(services) as graph:  # "process" 1: apply
         app = await driver.start(services, graph, JOB)
     assert (app["stage"], app["waiting_kind"], app["thread_id"]) == (
         "waiting",
         "approve",
         f"job:{JOB}:1",
     )
-    async with open_graph(services.settings) as graph:  # "process" 2: review
+    async with open_graph(services) as graph:  # "process" 2: review
         payload = await driver.waiting_payload(graph, app)
     assert payload["packet"]["job"]["title"] == "Data Engineer"
     assert payload["packet"]["triage"]["gaps"] == ["Kafka"]
     assert payload["packet"]["mode"] == "dry_run" and len(payload["packet_hash"]) == 16
 
-    async with open_graph(services.settings) as graph:  # "process" 3: approve
+    async with open_graph(services) as graph:  # "process" 3: approve
         done = await driver.decide(services, graph, app["id"], "approve", "looks good")
         state = (await graph.aget_state(thread_config(app))).values
     assert (done["stage"], done["outcome"], done["decision_note"]) == (
@@ -70,15 +84,16 @@ async def test_qualified_job_pauses_for_approval_then_finishes(services):
         "looks good",
     )
     assert state["outcome"] == {"status": "approved_dry_run", "submitted": False}
-    assert len(state["events"]) == 7  # load, tailor, answers, prepare, approval, submit, record
+    assert len(state["events"]) == 6  # load, tailor, prepare, approval, submit, record
+    assert state["answers"]["counts"] == {"ok": 6}  # every standard question from facts
 
-    async with open_graph(services.settings) as graph:  # a finished thread is never re-run
+    async with open_graph(services) as graph:  # a finished thread is never re-run
         with pytest.raises(Finished):
             await driver.decide(services, graph, app["id"], "approve")
 
 
 async def test_reject_at_approval(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
         done = await driver.decide(services, graph, app["id"], "reject", "wrong stack")
     assert (done["stage"], done["outcome"], done["decision_note"]) == (
@@ -88,11 +103,12 @@ async def test_reject_at_approval(services):
     )
 
 
-async def test_needs_me_job_pauses_for_review_first(make_services):
-    services = make_services()
+async def test_needs_me_job_pauses_for_review_first(home, make_services):
+    (home / "data" / "facts.toml").write_text(FACTS, encoding="utf-8")
+    services = make_services(embeddings=BagOfWordsEmbeddings())
     seed(services, "lever:acme:2", verdict="needs_me")
     seed(services, "lever:acme:3", verdict="needs_me")
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         a = await driver.start(services, graph, "lever:acme:2")
         assert a["waiting_kind"] == "review"
         payload = await driver.waiting_payload(graph, a)
@@ -106,9 +122,9 @@ async def test_needs_me_job_pauses_for_review_first(make_services):
 
 
 async def test_invalid_answer_changes_nothing(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         with pytest.raises(ValidationError):  # response_schema=Decision
             await driver.decide(services, graph, app["id"], "maybe")
         row = services.applications.get(app["id"])
@@ -117,7 +133,7 @@ async def test_invalid_answer_changes_nothing(services):
 
 
 async def test_approval_for_another_packet_asks_again(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
         app = await driver.decide(services, graph, app["id"], "approve", packet_hash="0123abcd")
         assert app["stage"] == "waiting"  # paused again, same node
@@ -140,7 +156,7 @@ async def test_crash_then_continue_from_the_last_checkpoint(services, monkeypatc
 
     monkeypatch.setattr(graph_module, "tailor", counting_tailor)
     monkeypatch.setattr(graph_module, "prepare", crashing_prepare)
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         with pytest.raises(RuntimeError, match="power cut"):
             await driver.start(services, graph, JOB)
     row = services.applications.get(1)
@@ -148,14 +164,14 @@ async def test_crash_then_continue_from_the_last_checkpoint(services, monkeypatc
     assert row["lease_owner"] is None  # released even though the run failed
 
     monkeypatch.setattr(graph_module, "prepare", real_prepare)  # "fixed and restarted"
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.continue_(services, graph, 1)
     assert (app["stage"], app["waiting_kind"], app["last_error"]) == ("waiting", "approve", None)
     assert calls["tailor"] == 1  # finished steps were not run again
 
 
 async def test_lease_blocks_a_second_runner(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
         assert services.applications.take_lease(app["id"], "scheduled-run:42")
         with pytest.raises(Busy, match="scheduled-run:42"):
@@ -165,7 +181,7 @@ async def test_lease_blocks_a_second_runner(services):
 
 
 async def test_one_open_attempt_per_job_and_new_thread_per_attempt(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         first = await driver.start(services, graph, JOB)
         with pytest.raises(AlreadyOpen):
             await driver.start(services, graph, JOB)
@@ -175,12 +191,12 @@ async def test_one_open_attempt_per_job_and_new_thread_per_attempt(services):
 
 
 async def test_history_and_a_fork_rerun_side_effects(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
         await driver.decide(services, graph, app["id"], "approve")
         hist = await driver.history(graph, app)
         assert hist[0]["next"] == [] and hist[-1]["source"] == "input"
-        assert all(h["graph_version"] == "application-v1" for h in hist)
+        assert all(h["graph_version"] == "application-v2" for h in hist)
         waiting = next(h for h in hist if h["waiting"] == ["approve"])
         then = await driver.state_at(graph, app, waiting["checkpoint_id"])
         assert "approval" not in then and then["packet_hash"]
@@ -195,7 +211,7 @@ async def test_history_and_a_fork_rerun_side_effects(services):
 
 
 async def test_prune_deletes_checkpoints_but_keeps_the_record(services):
-    async with open_graph(services.settings) as graph:
+    async with open_graph(services) as graph:
         app = await driver.start(services, graph, JOB)
         await driver.decide(services, graph, app["id"], "approve")
         services.applications._conn.execute(

@@ -104,7 +104,8 @@ Each CLI command is its own process. What connects them:
 `route_after_load` returns `["tailor", "answers"]`: both start in the same
 super-step (a fan-out over *nodes*; `Send` in M1 fans out over *data*).
 `add_edge(["tailor", "answers"], "prepare")` is a **join**: `prepare` waits for
-both. Today they are stubs; in M4/M5 they take very different times.
+both. Since M4, `answers` is a subgraph that may itself pause for days for
+your answers ([chapter 10](10-subgraphs.md)); `tailor` is a stub until M5.
 
 ## In this repo
 

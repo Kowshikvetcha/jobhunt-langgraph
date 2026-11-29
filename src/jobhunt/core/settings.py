@@ -127,6 +127,16 @@ class TriageSettings(BaseModel):
     llm: TriageLLM = TriageLLM()
 
 
+class AnswersSettings(BaseModel):
+    # A saved answer is reused for a new question only at or above this
+    # similarity (cosine, 0..1), and only if both questions name the same
+    # numbers and countries (answers/bank.py).
+    bank_min_score: float = Field(0.85, ge=0, le=1)
+    # Let an LLM propose answers from your profile for questions no rule or
+    # saved answer covers (never for legal, salary or EEO questions).
+    llm: bool = True
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -172,6 +182,14 @@ class Paths(BaseModel):
     def checkpoints_db(self) -> Path:
         return self.state / "checkpoints.db"
 
+    @property
+    def store_db(self) -> Path:
+        return self.state / "store.db"
+
+    @property
+    def facts(self) -> Path:
+        return self.data / "facts.toml"
+
 
 class AppSettings(BaseModel):
     paths: Paths
@@ -181,6 +199,7 @@ class AppSettings(BaseModel):
     http: HttpSettings = HttpSettings()
     discover: DiscoverSettings = DiscoverSettings()
     triage: TriageSettings = TriageSettings()
+    answers: AnswersSettings = AnswersSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

@@ -73,9 +73,14 @@ async def load_job(state: ApplicationState, runtime: Runtime[AppContext]) -> dic
 
 def _job_ats(services: Any, job_id: str) -> dict[str, Any]:
     row = services.jobs.conn.execute(
-        "SELECT ats, board_token, ats_job_id FROM jobs WHERE id = ?", (job_id,)
+        "SELECT source, ats, board_token, ats_job_id FROM jobs WHERE id = ?", (job_id,)
     ).fetchone()
-    return {"ats": row["ats"], "board_token": row["board_token"], "ats_job_id": row["ats_job_id"]}
+    return {
+        "source": row["source"],
+        "ats": row["ats"],
+        "board_token": row["board_token"],
+        "ats_job_id": row["ats_job_id"],
+    }
 
 
 def route_after_load(state: ApplicationState) -> list[str] | Literal["review"]:
@@ -113,7 +118,7 @@ def route_after_review(state: ApplicationState) -> list[str] | Literal["record"]
 
 
 # --------------------------------------------------------------------------
-# tailor / answers: two independent branches, run in parallel (M4, M5 fill them in)
+# tailor: runs in parallel with the answers subgraph (M5 fills it in)
 # --------------------------------------------------------------------------
 async def tailor(state: ApplicationState) -> dict:
     return {
@@ -126,23 +131,34 @@ async def tailor(state: ApplicationState) -> dict:
     }
 
 
-async def answers(state: ApplicationState) -> dict:
-    return {
-        "answers": {"status": "not_built", "milestone": "M4", "items": []},
-        "events": [f"{utc_now()} answers: not built yet (M4)"],
-    }
+# The "answers" node is the answers SUBGRAPH (jobhunt/answers/graph.py), added
+# in graph.py. It reads job_id, job and channel from this state and writes back
+# only `answers`.
 
 
 # --------------------------------------------------------------------------
 # prepare: the packet you approve (M6a adds the filled form and a screenshot)
 # --------------------------------------------------------------------------
+def _packet_answers(answers: dict[str, Any]) -> dict[str, Any]:
+    """What the approval shows (and what its hash covers): each answer and where it came from."""
+    return {
+        "status": answers.get("status"),
+        "source": answers.get("source", ""),
+        "items": [
+            {"label": i["label"], "answer": i["answer"], "source": i["source"],
+             "status": i["status"]}
+            for i in answers.get("items", [])
+        ],
+    }  # fmt: skip
+
+
 async def prepare(state: ApplicationState) -> dict:
     packet = {
-        "job": state["job"],
+        "job": {k: state["job"].get(k) for k in ("title", "company", "location", "url")},
         "triage": {k: state["triage"][k] for k in ("verdict", "fit_score", "summary", "gaps")},
         "channel": state["channel"],
         "resume": state["tailored"],
-        "answers": state["answers"],
+        "answers": _packet_answers(state["answers"]),
         "form": {"status": "not_filled", "milestone": "M6a"},
         "mode": state["mode"],
     }
@@ -151,6 +167,11 @@ async def prepare(state: ApplicationState) -> dict:
         "packet_hash": packet_hash(packet),
         "events": [f"{utc_now()} prepared packet {packet_hash(packet)}"],
     }
+
+
+def route_after_prepare(state: ApplicationState) -> Literal["approve", "record"]:
+    # You chose to give up at the questions pause: nothing left to approve.
+    return "record" if state["answers"].get("status") == "abandoned" else "approve"
 
 
 # --------------------------------------------------------------------------
@@ -218,7 +239,9 @@ async def submit(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
 async def record(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
     outcome = state.get("outcome")
     note = ""
-    if outcome is None:  # rejected before submit
+    if outcome is None and state.get("answers", {}).get("status") == "abandoned":
+        outcome = {"status": "rejected_at_questions", "submitted": False}
+    elif outcome is None:  # rejected before submit
         where = "review" if state.get("review", {}).get("decision") == "reject" else "approval"
         source = state.get("review") if where == "review" else state.get("approval")
         note = (source or {}).get("note", "")

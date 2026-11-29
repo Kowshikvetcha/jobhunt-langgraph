@@ -2,13 +2,13 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M3**; update the numbers and the built-vs-planned table as
+repository as of **M4**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
 
 Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
-[Numbers](#numbers-to-remember) · [Stories](#three-stories) ·
+[Numbers](#numbers-to-remember) · [Stories](#four-stories) ·
 [Questions](#questions-and-answers) · [Built vs planned](#built-vs-planned) ·
 [Before the interview](#before-the-interview)
 
@@ -24,6 +24,8 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > first, and only then asks an LLM about fit. The model extracts requirements
 > and evidence, code computes the verdict, and a second model judges only the
 > borderline cases. A full run costs about 25 cents, and re-runs come from a cache.
+> Each application then answers the job's form from my facts and a bank of my
+> past answers, and asks me only what's left, in one pause.
 
 ### 2 minutes
 
@@ -47,8 +49,14 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 >
 > Each **application** is a checkpointed LangGraph thread. It pauses with
 > `interrupt()` for my approval, and a later command in a separate process
-> resumes it. The approval is bound to a hash of exactly what I saw. Filling and
-> submitting the forms comes next.
+> resumes it. The approval is bound to a hash of exactly what I saw.
+>
+> Inside it, an **answers** subgraph reads the posting's form and resolves every
+> question in parallel: rules over a file of confirmed facts first, then my past
+> answers in LangGraph's Store searched by meaning, then an LLM proposal that a
+> judge must confirm. Legal, salary and diversity questions never go to an LLM.
+> Whatever is left is asked in a single pause. On a real 26-question form it
+> answered 19 and asked 7. Tailoring the résumé, filling and submitting come next.
 
 ---
 
@@ -74,13 +82,15 @@ flowchart LR
         J --> FT[finish]
     end
     subgraph AP["application graph (one thread per attempt)"]
-        L[load_job] --> TA[tailor] & AN[answers]
+        L[load_job] --> TA[tailor] & AN["answers subgraph: facts, Store, LLM + judge, one pause"]
         TA --> PR[prepare]
         AN --> PR
         PR --> APP{{"approve (pause)"}}
         APP --> SU[submit] --> RE[record]
     end
     DB[("SQLite: jobs, verdicts, health, applications")]
+    ST[("Store: answer bank, vector index")]
+    AN <--> ST
     F -- postings --> DB
     DB --> S
     RV --> DB
@@ -88,7 +98,7 @@ flowchart LR
     RE --> DB
 ```
 
-### On a whiteboard, in six boxes
+### On a whiteboard, in seven boxes
 
 1. **Sources fan-out.** A conditional edge returns one `Send` per board. Each
    task fetches, normalises and upserts its jobs, then returns a small health record.
@@ -102,6 +112,9 @@ flowchart LR
    45–69. Every LLM node is pure and cached.
 6. **Application thread.** Checkpointed per attempt; `interrupt()` waits for
    your approval; any later process resumes it with `Command(resume=...)`.
+7. **Answers subgraph.** `Send` per form question → facts rules → Store
+   (exact, or similar + compatible) → LLM + judge → **one** interrupt for the
+   rest; your answers saved to the Store for every later thread.
 
 ---
 
@@ -120,7 +133,10 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **20 s · $0** | re-checking all 19,383 jobs with every LLM answer from the cache |
 | **8 / 8** | labelled eval cases correct, after 4 prompt versions |
 | **3 runs** | a paused node runs for one decision: first pause, invalid answer, valid answer |
-| **132 + 5** | offline tests + live tests against the real models |
+| **26 → 19 + 7** | a real application form: questions answered from facts and rules, and asked in one pause (none guessed) |
+| **0.85** | similarity needed to reuse a saved answer for a reworded question; real paraphrases scored 0.68–0.79, identical wording 0.95–1.00 |
+| **0.488 → 0.913** | the score for a reworded question in the bank's test, before and after fixing one silently ignored setting (story 4) |
+| **181 + 5** | offline tests + live tests against the real models |
 
 ### The triage funnel
 
@@ -134,10 +150,11 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 
 ---
 
-## Three stories
+## Four stories
 
-For "tell me about a hard bug", "a time you measured before optimising" and
-"how do you work with LLMs". Each one really happened in this project.
+For "tell me about a hard bug", "a time you measured before optimising", "how
+do you work with LLMs" and "a time a test caught something". Each one really
+happened in this project.
 
 ### 1. The run that would have ended silently
 
@@ -199,6 +216,26 @@ For "tell me about a hard bug", "a time you measured before optimising" and
   eval set didn't.
 - **Lesson.** Give a model a closed list for narrow rules, keep a labelled set,
   and read real outputs, not only scores.
+
+### 4. The setting that was silently ignored
+
+- **Situation.** The answer bank uses LangGraph's Store with an embedding
+  index, so "How soon can you join?" can find my answer to "When can you
+  start?". A test saved one question and searched with a reworded one.
+- **Task.** The test failed: score 0.488, far below the reuse threshold.
+  Embeddings of two near-identical questions should score around 0.9.
+- **Action.**
+  - I printed what was actually embedded. It wasn't the question: it was the
+    whole stored JSON (question, answer, source, date).
+  - The generic index config documents a `fields` key; the SQLite store reads
+    `text_fields`. An unknown key is ignored without any error, so the store
+    fell back to embedding everything.
+  - Fixed the config, also passed `index=["question"]` on every write, and
+    added a test that only the question is embedded.
+- **Result.** 0.488 → 0.913 for the same pair. My earlier spike had reported
+  0.861 and looked fine, because a short value hid the problem.
+- **Lesson.** "It works" is not "it works for the reason I think". Check what
+  a library actually did, and pin it with a test that would fail otherwise.
 
 ---
 
@@ -412,6 +449,44 @@ At three levels:
   a budget stop leaves jobs pending and retries them the next day.
 </details>
 
+<details><summary><b>Checkpointer vs Store: what's the difference?</b></summary>
+
+The checkpointer is **short-term** memory: the state of one thread, saved
+automatically after every super-step, so that thread can pause and resume.
+The Store is **long-term** memory: JSON documents under a namespace and key,
+shared by every thread, written only when my code calls `aput`. Each job
+application is its own thread, so an answer I give for one company has to live
+in the Store to be found by the next. The Store has an embedding index, so
+`asearch` finds a saved question by meaning, with a score.
+
+- **In the code:** `answers/bank.py`, `apply/driver.py` (`open_store`, `compile(checkpointer=..., store=...)`); chapter 09.
+- **Likely follow-up:** "Why is the embedding model in the namespace?"
+  Vectors from two models aren't comparable; switching models starts a new
+  namespace, and a `reindex` command copies the answers over.
+</details>
+
+<details><summary><b>How does a subgraph pause the parent, and why one pause for many questions?</b></summary>
+
+The answers subgraph is a compiled graph added as a node, compiled without a
+checkpointer, so it's saved inside the application's thread. Its input and
+output schemas decide what crosses over: it reads `job`, returns only
+`answers`. When it calls `interrupt()`, the parent pauses too: the parent's
+`next` is `("answers",)` and its interrupts carry the payload, so the CLI
+resumes the parent by its thread id. Finished work isn't repeated: not the
+per-question tasks, and not the parallel résumé branch.
+
+Each question is resolved in a parallel `Send` task, but none of them pauses.
+They all return `ok`, `ask` or `skip`; one node after the fan-in asks me
+everything left in **one** interrupt, and validates the whole reply, re-asking
+with per-question errors. Seven pauses for seven questions would mean seven
+partial answers and repeated resumes.
+
+- **In the code:** `answers/graph.py`, `answers/nodes.py` (`ask_you`), `apply/graph.py`; ADR-023; chapter 10.
+- **Likely follow-up:** "Why not make the answers its own thread?" Two threads
+  per application would have to be kept in step; a subgraph shares the
+  parent's thread, checkpointer and store for free.
+</details>
+
 ### LLM engineering
 
 <details><summary><b>Why not just ask the LLM for a fit score?</b></summary>
@@ -499,6 +574,30 @@ For the planned form agent the guardrails are structural: no submit tool, only
 mapping fields to answer keys I approved, and only on the posting's own site.
 
 - **In the code:** `RUBRIC` (evidence rule), `review()` (code verdict), `apply/nodes.py` (`submit` gates), roadmap M6c.
+</details>
+
+<details><summary><b>How do you stop an LLM from making up answers on a job application?</b></summary>
+
+By deciding what it may answer at all. Per question:
+
+1. **Rules over a facts file** (name, notice period, work authorization by the
+   job's country, expected salary in the right currency, diversity questions
+   answered or declined). Facts never go to the LLM.
+2. **My past answers** from the Store: an exact match, or for non-sensitive
+   questions a similar one above 0.85 that also names the same numbers,
+   countries and negation. "Authorized to work in India?" and "... in the US?"
+   score high and still never share an answer.
+3. **An LLM proposal from my masked profile**, only for non-sensitive
+   questions, only with high confidence, and only if a judge model confirms the
+   profile supports it.
+4. Otherwise **ask me** (required) or leave it blank (optional).
+
+Then the answer must fit the form's options strictly: never a substring, so
+"No" can't match "Yes - I will need sponsorship".
+
+- **In the code:** `answers/resolvers.py`, `answers/bank.py` (`compatible`), `answers/nodes.py` (`resolve_question`); ADR-022.
+- **Likely follow-up:** "Doesn't that ask a lot?" On a real form, 7 of 26, and
+  each answer goes to the Store, so the same question isn't asked twice.
 </details>
 
 ### Reliability, performance and cost
@@ -610,8 +709,11 @@ that the map step has a side effect, which is why the write is idempotent.
 - Board discovery checks that a board exists, not that it's relevant.
 - The rules are regex-heavy and need maintenance. That's exactly why they only
   filter, and the LLM handles meaning.
-- Tailoring, screening answers and form filling are still placeholders inside
-  the application thread.
+- Tailoring and form filling are still placeholders inside the application
+  thread. Screening questions are read from Greenhouse forms (their public
+  API); other forms get standard questions until the browser reads them (M6).
+- Skill years fall back to total experience when a skill is on my profile,
+  unless I list them per skill.
 </details>
 
 <details><summary><b>How would you scale this to many users or a million postings?</b></summary>
@@ -633,7 +735,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M3. Describe the rest as the design you're
+Say "built" only for M0–M4. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -641,8 +743,9 @@ implementing next.
 | M0 | Project setup, model roles, budget, privacy guards, a summary graph with a judge loop | built |
 | M1 | Discover graph: parallel fetching, source health, board discovery | built |
 | M2 | Triage graph: rules, LLM fit, judge, cache, eval set | built |
-| M3 | Application thread per job: checkpointer, `interrupt()` for review and approval, CLI resume, history (tailoring, answers and form filling are placeholders) | built |
-| M4–M5 | Screening-answer bank (Store with embeddings); résumé tailoring with a fact-check loop | next |
+| M3 | Application thread per job: checkpointer, `interrupt()` for review and approval, CLI resume, history | built |
+| M4 | Screening answers: subgraph, facts rules, answer bank in the Store, LLM + judge, one batched pause | built |
+| M5 | Résumé tailoring with a fact-check loop | next |
 | M6–M7 | Filling and submitting forms after approval (browser), a form agent, Naukri | planned |
 | M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
 
@@ -654,7 +757,8 @@ implementing next.
 
 - `uv run jobhunt discover`, then `uv run jobhunt triage`
 - `uv run jobhunt show <id>` on one qualified and one skipped job
-- `uv run jobhunt apply --top 1`, then `review`, `approve` and `history` on it
+- `uv run jobhunt apply --top 1`, then `review`, `answer`, `approve` and `history` on it
+- `uv run jobhunt answers list --search "notice period"` and explain the scores
 - `uv run langgraph dev` and watch a graph in Studio
 - `uv run pytest`, and know what two of the graph tests prove
 
@@ -662,8 +766,8 @@ implementing next.
 
 - [walkthrough.md](walkthrough.md): one job's journey through the code
 - `src/jobhunt/playground/jd_summary.py`: the whole Graph API in 150 lines
-- `discover/graph.py`, `triage/graph.py`, `apply/graph.py`
-- ADR-012, 014, 015 and 020: the decisions you'll be asked about most
+- `discover/graph.py`, `triage/graph.py`, `apply/graph.py`, `answers/graph.py`
+- ADR-012, 014, 015, 020, 021 and 022: the decisions you'll be asked about most
 
 **Rehearse a live change**
 

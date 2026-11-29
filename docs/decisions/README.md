@@ -26,3 +26,6 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [018](ADR-018-thread-per-attempt.md) | **One top-level thread per application attempt**, `durability="sync"`, history read-only | M3 |
 | [019](ADR-019-applications-table-leases.md) | **`applications` table mirrors each thread**; leases stop two processes advancing one thread | M3 |
 | [020](ADR-020-approval-binding.md) | **Approval bound to a packet hash**; mode fixed in state; validated human answers | M3 |
+| [021](ADR-021-answer-bank-store.md) | **Answer bank in the Store**, searched by meaning behind a compatibility guard; exact only for sensitive questions | M4 |
+| [022](ADR-022-facts-and-sensitive-answers.md) | **Facts file first**; legal, salary and self-identification never answered by an LLM; strict option fitting | M4 |
+| [023](ADR-023-answers-subgraph.md) | **Answers as a subgraph** of the application thread; one batched pause after the fan-in | M4 |

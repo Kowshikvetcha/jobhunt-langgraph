@@ -74,4 +74,13 @@ def init_project(root: Path) -> InitReport:
         shutil.copyfile(profile_example, profile)
         report.created.append(rel(profile))
 
+    # data/facts.toml: confirmed facts that answer form questions (M4).
+    facts = root / "data" / "facts.toml"
+    facts_example = root / "samples" / "facts.example.toml"
+    if facts.exists():
+        report.kept.append(rel(facts))
+    elif facts_example.exists():
+        shutil.copyfile(facts_example, facts)
+        report.created.append(rel(facts))
+
     return report

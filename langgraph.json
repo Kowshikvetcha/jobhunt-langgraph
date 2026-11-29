@@ -6,6 +6,7 @@
     "discover": "./src/jobhunt/discover/graph.py:graph",
     "triage": "./src/jobhunt/triage/graph.py:graph",
     "application": "./src/jobhunt/apply/graph.py:graph",
+    "answers": "./src/jobhunt/answers/graph.py:graph",
     "loop_probe": "./src/jobhunt/playground/loop_probe.py:graph"
   },
   "env": ".env",

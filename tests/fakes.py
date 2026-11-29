@@ -11,9 +11,13 @@ Docs: https://docs.langchain.com/oss/python/langgraph/test
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import math
+import re
 from typing import Any
 
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -84,3 +88,24 @@ class RoutedFakeChatModel(FakeToolChatModel):
 
 def routed_model(routes: dict[str, AIMessage]) -> RoutedFakeChatModel:
     return RoutedFakeChatModel(messages=iter([]), routes=routes, disable_streaming=True)
+
+
+class BagOfWordsEmbeddings(Embeddings):
+    """Offline embeddings: words hashed into a vector, so questions that share
+    words score high — enough to test semantic lookup without a model."""
+
+    def __init__(self, dims: int = 1536) -> None:
+        self.dims = dims
+
+    def _vec(self, text: str) -> list[float]:
+        v = [0.0] * self.dims
+        for w in re.findall(r"[a-z0-9]+", text.lower()):
+            v[int(hashlib.md5(w.encode()).hexdigest(), 16) % self.dims] += 1.0
+        n = math.sqrt(sum(x * x for x in v)) or 1.0
+        return [x / n for x in v]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._vec(t) for t in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._vec(text)

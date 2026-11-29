@@ -1,0 +1,475 @@
+"""Deterministic answers from your confirmed facts (ported from the old repo's
+jh/apply.py: resolve_label, _pay_answer, _legal_fact, match_label; jh/skills.py).
+
+`resolve()` returns one of:
+  Resolved(answer, source) — a rule answered from data/facts.toml or the job;
+  Ask(why)                 — a SENSITIVE question (legal, salary, EEO, an
+                             unlisted skill) whose fact is missing or does not
+                             fit: it goes to you. The saved-answer bank may only
+                             answer it with an exact match, and an LLM never does;
+  None                     — no rule applies: try the bank, then the LLM.
+
+Never guesses: an empty fact, an unknown jurisdiction, an unknown currency or
+an answer that fits none of the options is Ask, not a best effort.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from jobhunt.answers.facts import Facts
+from jobhunt.answers.questions import Question
+from jobhunt.triage.rules import GateConfig
+
+RESUME = "__RESUME__"
+CONSENT = "__CONSENT__"
+DECLINE = "__DECLINE__"
+
+
+@dataclass
+class Resolved:
+    answer: str
+    source: str
+    detail: str = ""
+
+
+@dataclass
+class Ask:
+    why: str
+    sensitive: bool = True
+    category: str = field(default="")
+
+
+Outcome = Resolved | Ask | None
+
+
+def norm_label(s: str) -> str:
+    s = (s or "").lower().replace(" ", " ").replace("*", "")
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+# --------------------------------------------------------------------------
+# categories
+# --------------------------------------------------------------------------
+EEO_RE = re.compile(r"gender|\bsex\b|veteran|disab|\brace\b|ethnic|hispanic|latino")
+LEGAL_RE = re.compile(
+    r"authori[sz]|sponsor|\bvisas?\b|citizen|work\s+permit|work\s+eligib|right\s+to\s+work|"
+    r"clearance|criminal|convict|non\s?compete|legally"
+)
+PAY_RE = re.compile(r"\b(salary|ctc|compensation|remuneration|pay|lpa)\b")
+REFERRAL_RE = re.compile(r"how\s+did\s+you\s+(?:hear|learn|find)\b")
+CONSENT_RE = re.compile(
+    r"privacy\s+(?:policy|notice|statement)|confidential\s+information|"
+    r"\bterms?\s+(?:and\s+)?conditions?\b|accept\s+(?:the\s+)?terms?\b|read\s+and\s+accept|"
+    r"\backnowledg"
+)
+
+IDENTITY_RULES: list[tuple[str, str]] = [
+    (r"^preferred\s*(first\s*)?name", "preferred_name"),
+    (r"^(legal\s*)?first\s*name", "first_name"),
+    (r"^(legal\s*)?last\s*name|^surname", "last_name"),
+    (r"^full\s*name|^(your\s+)?name$", "full_name"),
+    (r"^e\s?mail", "email"),
+    (r"phone|mobile\s*(number|no)", "phone"),
+    (r"linkedin", "linkedin"),
+    (r"github", "github"),
+    (r"portfolio|personal\s*(web)?site|^website", "website"),
+    (r"current\s+location|location\s+city|^city$|candidate\s+location|^location$|"
+     r"where\s+do\s+you\s+(?:currently\s+)?(?:live|reside)|^current\s+city|city\s+of\s+residence",
+     "location"),
+    (r"^country$|country\s+of\s+residence", "country"),
+    (r"^state$|state\s+province|^province", "state"),
+]  # fmt: skip
+
+SOURCE_REFERRAL = {
+    "greenhouse": "Company website", "lever": "Company website", "ashby": "Company website",
+    "workable": "Company website", "smartrecruiters": "Company website",
+    "recruitee": "Company website", "breezy": "Company website",
+    "remotive": "Remotive", "remoteok": "Remote OK", "jobicy": "Jobicy",
+}  # fmt: skip
+
+
+# --------------------------------------------------------------------------
+# helpers ported from the old resolvers
+# --------------------------------------------------------------------------
+def _jurisdiction(label: str, job: dict[str, Any], cfg: GateConfig) -> str | None:
+    """ "home" | "foreign" | None (unknown: ask). A country named in the question
+    wins over the job's location; both named is ambiguous."""
+    foreign, home = cfg.foreign_country(label), cfg.names_home(label)
+    if foreign and home:
+        return None
+    if foreign:
+        return "foreign"
+    if home:
+        return "home"
+    loc = job.get("location") or ""
+    f2 = cfg.foreign_country(loc, loose_abbr=True)
+    h2 = cfg.names_home(loc) or cfg.home_place(loc)
+    if f2 and h2:
+        return None
+    return "foreign" if f2 else "home" if h2 else None
+
+
+def _currency_codes(text: str) -> set[str]:
+    t = (text or "").lower()
+    codes = set(re.findall(r"\b(usd|inr|eur|gbp|cad|aud|sgd|aed|chf|jpy)\b", t))
+    if "$" in t or "dollar" in t:
+        codes.add("usd")
+    if re.search(r"rupee|\blpa\b|lakh|₹", t):
+        codes.add("inr")
+    if "€" in t or "euro" in t:
+        codes.add("eur")
+    if "£" in t:
+        codes.add("gbp")
+    return codes
+
+
+def _pay(label: str, n: str, facts: Facts, job: dict, cfg: GateConfig) -> Outcome:
+    """Each salary question reads exactly ONE fact. Ambiguous wording, an unknown
+    jurisdiction or a currency mismatch asks you; never converts or falls back."""
+    s = facts.salary
+    current = bool(re.search(r"\b(current|present|existing|last drawn)\b", n))
+    expected = bool(re.search(r"\b(expect\w*|desired|requirement|requirements|range|asking)\b", n))
+    if current == expected:
+        return Ask("salary question: cannot tell current from expected", category="salary")
+    asked = _currency_codes(label)
+    if len(asked) > 1:
+        return Ask("salary question names two currencies", category="salary")
+    if current:
+        if not s.current:
+            return Ask("no current salary in data/facts.toml", category="salary")
+        have = _currency_codes(s.current)
+        if asked and have and asked != have:
+            return Ask(f"asks in {next(iter(asked)).upper()}, your current salary is not",
+                       category="salary")  # fmt: skip
+        return Resolved(s.current, "facts:salary.current")
+    home_cur, foreign_cur = s.home_currency.lower(), s.foreign_currency.lower()
+    if asked:
+        cur = next(iter(asked))
+        key = "home" if cur == home_cur else "foreign" if cur == foreign_cur else None
+    else:
+        key = _jurisdiction(label, job, cfg)
+    value = {"home": s.expected_home, "foreign": s.expected_foreign}.get(key or "", "")
+    if not value:
+        return Ask("no expected salary for this currency/country in data/facts.toml",
+                   category="salary")  # fmt: skip
+    return Resolved(value, f"facts:salary.expected_{key}")
+
+
+def _legal(label: str, n: str, facts: Facts, job: dict, cfg: GateConfig) -> Outcome:
+    if re.search(r"sponsor|\bvisas?\b|work\s+permit|require.*right\s+to\s+work", n):
+        key = "sponsorship"
+    elif re.search(r"authori[sz]|legally\s+(authori[sz]ed|entitled)|right\s+to\s+work", n) or (
+        "work eligib" in n
+    ):
+        key = "authorized"
+    else:
+        return Ask("legal question with no standing answer", category="legal")
+    where = _jurisdiction(label, job, cfg)
+    if where is None:
+        return Ask("work-authorization question for an unknown country", category="legal")
+    value = getattr(getattr(facts.work_authorization, where), key)
+    if not value:
+        return Ask(f"no {where} {key} answer in data/facts.toml", category="legal")
+    return Resolved(value, f"facts:work_authorization.{where}.{key}")
+
+
+# --- skills and years (ported from jh/skills.py) ---------------------------
+QUALIFIERS = {
+    "cloud", "platform", "platforms", "technology", "technologies", "tool", "tools", "framework",
+    "frameworks", "stack", "services", "service", "development", "programming", "language",
+    "languages", "based", "solutions", "ecosystem", "hands", "on", "industry", "professional",
+    "relevant", "total", "overall", "practical", "commercial", "production", "real", "world",
+    "working", "work", "experience", "skills", "skill", "knowledge", "expertise", "using",
+    "with", "in", "of", "the", "a", "an", "and", "as", "at", "least", "minimum", "years",
+    "year", "yrs", "yr", "how", "many", "do", "you", "have", "your", "any", "if", "plus", "or",
+    "more", "engineering", "hands-on", "is", "what",
+}  # fmt: skip
+_OVERALL = {
+    "total", "overall", "how", "many", "years", "year", "yrs", "yr", "of", "relevant",
+    "professional", "work", "working", "industry", "experience", "do", "you", "have",
+    "your", "what", "is", "the", "number", "in", "current", "full", "time", "a",
+}  # fmt: skip
+_THRESHOLD = re.compile(
+    r"\b(?:at\s+least\s+|minimum\s+(?:of\s+)?)?(\d+(?:\.\d+)?)\s*\+?\s*(?:or\s+more\s+)?"
+    r"(?:yrs?|years?)\b(?:\s+of)?\s+(.+?)\s+(?:experience|exp)\b",
+    re.I,
+)
+_THRESHOLD_AFTER = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*\+?\s*(?:or\s+more\s+)?(?:yrs?|years?)\b(?:\s+of)?(?:\s+\w+){0,2}?\s+"
+    r"(?:experience|exp)\s+(?:in|with|on|using|working\s+with)\s+(.+?)\s*\??$",
+    re.I,
+)
+_SUBJECT_AFTER = re.compile(
+    r"(?:yrs?|years?)\s*(?:,?\s*if\s+any,?\s*)?(?:of\s+)?(?:\w+\s+){0,3}?(?:experience|exp)\b.*?"
+    r"\b(?:in|with|on|using|as|working\s+(?:as|with|on))\s+(.+?)\s*\??$",
+    re.I,
+)
+
+
+def _skill_words(subject: str) -> list[str]:
+    s = re.sub(r"[^a-z0-9+#./\- ]+", " ", (subject or "").lower())
+    return [t for t in re.split(r"[\s/,]+", s) if t and t not in QUALIFIERS]
+
+
+def skill_known(subject: str, profile_text: str) -> bool:
+    """Every fact-bearing word of the subject appears in your profile."""
+    words = _skill_words(subject)
+    text = (profile_text or "").lower()
+    return bool(words) and all(
+        re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text) for w in words
+    )
+
+
+def years_for(subject: str, facts: Facts, profile_text: str) -> Outcome:
+    words = _skill_words(subject)
+    for k in (subject.strip().lower(), " ".join(words)):
+        if v := facts.skills.years.get(k):
+            return Resolved(v, f"facts:skills.years.{k}")
+    if skill_known(subject, profile_text):
+        if facts.work.years_experience:
+            return Resolved(
+                facts.work.years_experience, "facts:work.years_experience (skill on profile)"
+            )
+        return Ask("no total years in data/facts.toml", category="years")
+    if facts.skills.unlisted_years and 1 <= len(words) <= 5:
+        return Resolved(facts.skills.unlisted_years, "facts:skills.unlisted_years (not on profile)")
+    return Ask(f"skill not on your profile: {' '.join(words) or subject}", category="years")
+
+
+def _years(label: str, n: str, facts: Facts, profile_text: str) -> Outcome:
+    q = re.sub(r"\s+", " ", label.replace("*", " ")).strip()
+    yes_no = re.match(r"\s*(?:do|have|has|are)\b", q, re.I)
+    m, after = _THRESHOLD.search(q), _THRESHOLD_AFTER.search(q)
+    if yes_no and (m or after):
+        if m and any(t not in QUALIFIERS for t in _skill_words(m.group(2))):
+            need, subject = float(m.group(1)), m.group(2)
+        elif after:
+            need, subject = float(after.group(1)), after.group(2)
+        else:
+            need, subject = float((m or after).group(1)), ""
+        got = (
+            years_for(subject, facts, profile_text)
+            if subject
+            else Resolved(facts.work.years_experience, "facts:work.years_experience")
+        )
+        if isinstance(got, Resolved):
+            try:
+                return Resolved("Yes" if float(got.answer) >= need else "No", got.source,
+                                f"{got.answer} vs {need:g}+")  # fmt: skip
+            except ValueError:
+                return Ask("years fact is not a number", category="years")
+        return got
+    if set(n.split()) <= _OVERALL:
+        if facts.work.years_experience:
+            return Resolved(facts.work.years_experience, "facts:work.years_experience")
+        return Ask("no total years in data/facts.toml", category="years")
+    sm = _SUBJECT_AFTER.search(q)
+    if not sm:
+        return None
+    return years_for(sm.group(1), facts, profile_text)
+
+
+def _notice(n: str, facts: Facts) -> Outcome:
+    days = facts.work.notice_days.strip()
+    if not days.isdigit():
+        return Ask("no notice period in data/facts.toml", sensitive=False, category="notice")
+    d = int(days)
+    if m := re.search(r"join\w*\s+.*?(?:in|within)\s+(\d+)\s*(?:-|to)?\s*(\d+)?\s*days?", n):
+        limit = int(m.group(2) or m.group(1))
+        return Resolved("Yes" if d <= limit else "No", "facts:work.notice_days", f"{d} vs {limit}")
+    if "notice" in n:
+        return Resolved("Immediately" if d == 0 else f"{d} days", "facts:work.notice_days")
+    return Resolved("Immediately" if d == 0 else f"Within {d} days", "facts:work.notice_days")
+
+
+# --------------------------------------------------------------------------
+# the resolver
+# --------------------------------------------------------------------------
+def resolve(
+    q: Question, facts: Facts, job: dict[str, Any], cfg: GateConfig, profile_text: str
+) -> Outcome:
+    label, n = q["label"], norm_label(q["label"])
+
+    # Files and acknowledgements
+    if q["kind"] == "file":
+        if q["id"].startswith("resume") or re.search(r"^resume|^cv\b|resume\s*cv", n):
+            return Resolved(RESUME, "your résumé (tailored in M5)")
+        return None  # cover letter etc.: optional unless required
+    if CONSENT_RE.search(n) or (re.search(r"\bconsent\b", n) and re.search(r"privacy|data", n)):
+        return Resolved(CONSENT, "acknowledgement")
+
+    # EEO / self-identification: from facts, or decline
+    if q["section"] == "eeo" or EEO_RE.search(n):
+        key = next((k for k in ("gender", "race", "veteran", "disability", "hispanic")
+                    if re.search({"gender": r"gender|\bsex\b", "race": r"\brace\b|ethnic",
+                                  "veteran": "veteran", "disability": "disab",
+                                  "hispanic": r"hispanic|latino"}[k], n)), None)  # fmt: skip
+        value = getattr(facts.eeo, key) if key else ""
+        if facts.eeo.mode == "answer" and value:
+            return Resolved(value, f"facts:eeo.{key}")
+        if q.get("decline_option") or q["options"]:
+            return Resolved(q.get("decline_option") or DECLINE, "facts:eeo.mode (decline)")
+        return Ask("self-identification question with no answer in data/facts.toml",
+                   category="eeo")  # fmt: skip
+
+    # Legal: foreign-country questions other than authorization/sponsorship are
+    # never answered from standing facts
+    if LEGAL_RE.search(n):
+        return _legal(label, n, facts, job, cfg)
+    if PAY_RE.search(n):
+        return _pay(label, n, facts, job, cfg)
+    if REFERRAL_RE.search(n):
+        src = SOURCE_REFERRAL.get((job.get("source") or job.get("ats") or "").lower(), "")
+        return Resolved(src, "where the job was found") if src else None
+
+    # Identity
+    for pattern, key in IDENTITY_RULES:
+        if re.search(pattern, n):
+            value = getattr(facts.identity, key) or (
+                facts.identity.city if key == "location" else ""
+            )
+            if key == "preferred_name" and not value:
+                value = facts.identity.first_name
+            return (
+                Resolved(value, f"facts:identity.{key}")
+                if value
+                else Ask(f"no {key} in data/facts.toml", sensitive=False, category="identity")
+            )
+
+    # Current job
+    if re.search(r"currently\s+(working|employed)|are\s+you\s+working", n):
+        v = facts.work.currently_working
+        return Resolved(v, "facts:work.currently_working") if v else None
+    if re.search(r"(current|last|present)\s+(?:\w+\s+)?(company|employer)|payroll\s+company", n):
+        v = facts.work.current_company
+        return Resolved(v, "facts:work.current_company") if v else None
+    if re.search(r"current\s+(?:job\s+)?(title|role|designation)|^designation", n):
+        v = facts.work.current_title
+        return Resolved(v, "facts:work.current_title") if v else None
+    if re.search(r"(?:work|working)\s+(?:in|during)\s+(?:us|u s|est|pst)\s*(?:hours|time)", n):
+        v = facts.work.us_hours
+        return Resolved(v, "facts:work.us_hours") if v else None
+
+    # Years and skills
+    if re.search(r"\byears?\b|\byrs?\b", n) and "experience" in n:
+        return _years(label, n, facts, profile_text)
+    if m := re.match(r"(?:do|have)\s+you\s+(?:have\s+)?(?:any\s+)?(?:hands on\s+)?"
+                     r"(?:experience|worked)\s+(?:in|with|on)\s+(.+)$", n):  # fmt: skip
+        return (
+            Resolved("Yes", "skill on your profile")
+            if skill_known(m.group(1), profile_text)
+            else None
+        )
+
+    # Notice period / start date
+    if re.search(r"notice\s*period|start\s*date|when\s+can\s+you\s+(start|join)|"
+                 r"how\s+soon|join\w*\s+.*?(in|within)\s+\d+", n):  # fmt: skip
+        return _notice(n, facts)
+    return None
+
+
+# --------------------------------------------------------------------------
+# options (ported match_label: strict, never substring)
+# --------------------------------------------------------------------------
+DECLINE_WORDS = ("decline", "prefer not", "don't wish", "do not wish", "not to say",
+                 "not to identify", "no answer")  # fmt: skip
+_CONSENT_WORDS = re.compile(
+    r"\bagree|\bconsent|\backnowledg|\bconfirm|\baccept|\bi have read|\bunderstood\b"
+)
+# Real forms glue units to numbers: "0-3yrs", "13yrs+", "15 Days - 30 days", "90days+".
+_NUM = r"(\d+(?:\.\d+)?)"
+_UNIT = r"\s*(?:years?|yrs?|days?|months?|weeks?)?"
+_RANGE = re.compile(rf"^\s*{_NUM}{_UNIT}\s*(?:-|–|to)\s*{_NUM}(?![\d.])")
+_OPEN_UP = re.compile(
+    rf"^\s*(?:(?:more|greater)\s+than\s+{_NUM}|{_NUM}{_UNIT}\s*(?:\+|or\s+more|and\s+above|plus))"
+)
+_OPEN_DOWN = re.compile(rf"^\s*(?:less\s+than|under|below|fewer\s+than)\s+{_NUM}")
+OPTION_ALIASES: dict[str, set[str]] = {
+    "india": {"91", "india 91", "91 india", "in", "ind"},
+    "united states": {"us", "usa", "united states of america"},
+}
+
+
+def _range_option(options: list[str], want: str) -> str | None:
+    """A number picks the one option whose range holds it: 5 -> "4-6 Years".
+
+    A number on a boundary two ranges share ("3-5yrs" / "5-7yrs") is decided by
+    what it measures. Days you must WAIT (notice, "Within 30 days") take the
+    range that ENDS there: 30 -> "15-30 days", since you can join within it.
+    Years you HAVE take the range that STARTS there: 5 -> "5-7yrs", since you
+    have at least that. Any other overlap is ambiguous: asked.
+    """
+    text = str(want).lower()
+    m = re.match(rf"^\s*(?:within\s+)?{_NUM}", text)
+    if not m:
+        return None
+    x = float(m.group(1))
+    hits: list[tuple[str, float, float]] = []  # (option, low, high)
+    for o in options:
+        s = (o or "").lower()
+        if (r := _RANGE.match(s)) and float(r.group(1)) <= x <= float(r.group(2)):
+            hits.append((o, float(r.group(1)), float(r.group(2))))
+        elif r := _OPEN_UP.match(s):
+            lo = float(r.group(1) or r.group(2))
+            if (x > lo) if r.group(1) else (x >= lo):
+                hits.append((o, lo, float("inf")))
+        elif (r := _OPEN_DOWN.match(s)) and x < float(r.group(1)):
+            hits.append((o, float("-inf"), float(r.group(1))))
+    if len(hits) == 2:
+        edge = 2 if re.search(r"\bdays?\b", text) else 1  # wait: range ends at x
+        hits = [h for h in hits if h[edge] == x]
+    return hits[0][0] if len(hits) == 1 else None
+
+
+def match_option(options: list[str], want: str) -> str | None:
+    """The option that means `want`, or None (ask). Exact after normalising;
+    else a whole-word prefix on either side, unique only; else a declared alias;
+    else a number inside a range option. Never a substring: "No" must not match
+    "Yes - I will need sponsorship now"."""
+    w = norm_label(want)
+    if want == DECLINE or not w:
+        hits = [o for o in options if any(d in (o or "").lower() for d in DECLINE_WORDS)]
+        return hits[0] if len(hits) == 1 else None
+    if want == CONSENT:
+        hits = [
+            o for o in options
+            if (_CONSENT_WORDS.search(norm_label(o)) or norm_label(o) == "yes")
+            and not re.search(r"disagree|\bnot\b|\bdon t\b|\bdecline", norm_label(o))
+        ]  # fmt: skip
+        return hits[0] if len(hits) == 1 else None
+    for o in options:
+        if norm_label(o) == w:
+            return o
+    # Fixed in the port: the prefix rule below let "5" pick "5-10 years" when
+    # "0-5 years" also holds 5. A number is matched by the range logic only.
+    numeric = bool(re.fullmatch(r"\d+(?:\.\d+)?", w))
+    hits = (
+        []
+        if numeric
+        else [
+            o
+            for o in options
+            if (n := norm_label(o)) and (n.startswith(w + " ") or w.startswith(n + " "))
+        ]
+    )
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        group = {w} | next(
+            (ali | {k} for k, ali in OPTION_ALIASES.items() if w == k or w in ali), set()
+        )
+        alias = [o for o in options if norm_label(o) in group]
+        if len(alias) == 1:
+            return alias[0]
+    if m := re.search(r"(\d+)\s*days?", w):  # "within 30 days" -> "30 days"
+        same = [o for o in options if re.search(rf"(?<!\d){m.group(1)}(?!\d)", norm_label(o))]
+        if len(same) == 1:
+            return same[0]
+    if w in ("immediately", "immediate"):
+        same = [o for o in options if "immediate" in norm_label(o)]
+        if len(same) == 1:
+            return same[0]
+    return _range_option(options, want)

@@ -8,24 +8,27 @@ flowchart LR
     review -- "approve" --> tailor & answers
     review -- "reject" --> record
     tailor --> prepare
-    answers --> prepare
+    answers[["answers (subgraph; may pause for questions)"]] --> prepare
     prepare --> approve{{"approve (pause)"}}
+    prepare -. "you gave up at the questions" .-> record
     approve -- "approve" --> submit --> record
     approve -- "reject" --> record
     record --> E((END))
 ```
 
-A checkpointer is REQUIRED (interrupts save the thread). The CLI compiles with
-AsyncSqliteSaver on state/checkpoints.db (apply/driver.py); Studio supplies its own.
-Chapters: docs/learn/07-checkpoints-threads.md, docs/learn/08-interrupts.md
+A checkpointer is REQUIRED (interrupts save the thread), and the answers
+subgraph needs a Store (the bank of your answers). The CLI compiles with
+AsyncSqliteSaver + AsyncSqliteStore (apply/driver.py); Studio supplies its own.
+Chapters: docs/learn/07-checkpoints-threads.md, 08-interrupts.md, 09-store-memory.md,
+10-subgraphs.md
 """
 
 from __future__ import annotations
 
 from langgraph.graph import END, START, StateGraph
 
+from jobhunt.answers.graph import build as build_answers
 from jobhunt.apply.nodes import (
-    answers,
     approve,
     load_job,
     prepare,
@@ -33,6 +36,7 @@ from jobhunt.apply.nodes import (
     review,
     route_after_approve,
     route_after_load,
+    route_after_prepare,
     route_after_review,
     submit,
     tailor,
@@ -41,32 +45,32 @@ from jobhunt.apply.state import ApplicationInput, ApplicationState
 from jobhunt.core.context import AppContext
 
 # Stored on every checkpoint (run metadata) and on the applications row. Threads
-# can wait for days; when nodes are renamed between milestones, this says which
-# graph a paused thread was started with.
-GRAPH_VERSION = "application-v1"
+# can wait for days; when nodes change between milestones, this says which
+# graph a paused thread was started with. v2: the answers subgraph (M4).
+GRAPH_VERSION = "application-v2"
 
 
 def build() -> StateGraph:
     builder = StateGraph(ApplicationState, context_schema=AppContext, input_schema=ApplicationInput)
-    for name, fn in (
-        ("load_job", load_job),
-        ("review", review),
-        ("tailor", tailor),
-        ("answers", answers),
-        ("prepare", prepare),
-        ("approve", approve),
-        ("submit", submit),
-        ("record", record),
-    ):
-        builder.add_node(name, fn)
+    builder.add_node("load_job", load_job)
+    builder.add_node("review", review)
+    builder.add_node("tailor", tailor)
+    # LEARN: a compiled graph added AS A NODE. It is compiled without a
+    # checkpointer: inside a checkpointed parent it is saved in the parent's
+    # thread, and an interrupt inside it pauses the parent (chapter 10).
+    builder.add_node("answers", build_answers().compile())
+    builder.add_node("prepare", prepare)
+    builder.add_node("approve", approve)
+    builder.add_node("submit", submit)
+    builder.add_node("record", record)
 
     builder.add_edge(START, "load_job")
     builder.add_conditional_edges("load_job", route_after_load, ["tailor", "answers", "review"])
     builder.add_conditional_edges("review", route_after_review, ["tailor", "answers", "record"])
     # LEARN: a JOIN. With a list of start nodes, "prepare" waits until BOTH
-    # tailor and answers have finished (in M4/M5 they will take different times).
+    # tailor and answers have finished — answers may wait days for you.
     builder.add_edge(["tailor", "answers"], "prepare")
-    builder.add_edge("prepare", "approve")
+    builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "record"])
     builder.add_conditional_edges("approve", route_after_approve, ["submit", "record"])
     builder.add_edge("submit", "record")
     builder.add_edge("record", END)

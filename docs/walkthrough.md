@@ -29,6 +29,9 @@ flowchart LR
   asks a **second LLM (judge)** only about borderline cases.
 - **application** (M3) runs one checkpointed thread per job attempt that
   **pauses for your decision** and is resumed by a later command.
+- **answers** (M4), a subgraph inside each application, answers the posting's
+  form from **your facts**, **your past answers** (LangGraph's Store) or a
+  **judge-checked LLM proposal**, and asks you the rest **in one pause**.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -37,10 +40,10 @@ flowchart LR
 | Layer | Where | What it owns |
 |---|---|---|
 | Interfaces | [cli.py](../src/jobhunt/cli.py), Studio via [langgraph.json](../langgraph.json) | parse options, build the run's context, stream progress, print results |
-| Graphs | [discover/](../src/jobhunt/discover/), [triage/](../src/jobhunt/triage/) | `state.py` (shapes), `nodes.py` (steps), `graph.py` (wiring and policies) |
-| Domain code | `discover/sources/`, `triage/rules.py`, `triage/verdict.py`, `triage/prompts.py` | plain Python with no LangGraph in it: fetchers, gates, scoring, prompts |
+| Graphs | [discover/](../src/jobhunt/discover/), [triage/](../src/jobhunt/triage/), [apply/](../src/jobhunt/apply/), [answers/](../src/jobhunt/answers/) | `state.py` (shapes), `nodes.py` (steps), `graph.py` (wiring and policies) |
+| Domain code | `discover/sources/`, `triage/rules.py`, `triage/verdict.py`, `triage/prompts.py`, `answers/resolvers.py`, `answers/questions.py` | plain Python with no LangGraph in it: fetchers, gates, scoring, prompts, answer rules |
 | Core services | [core/](../src/jobhunt/core/) | settings, env isolation, models, budget, HTTP, databases, privacy |
-| Storage | `state/` (gitignored) | `jobhunt.db` (domain record), `http_cache.db`, `llm_cache.db` |
+| Storage | `state/` (gitignored) | `jobhunt.db` (domain record), `checkpoints.db` (application threads), `store.db` (answer bank), `http_cache.db`, `llm_cache.db` |
 
 Rule of thumb: **graph files decide the order of things; domain files decide
 what each thing does.** You can unit-test a gate or a fetcher without any graph.
@@ -182,7 +185,49 @@ processes**, connected only by `state/checkpoints.db` and the `applications` tab
 If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
 `jobhunt history <#> [--at <checkpoint>]` (read-only time travel).
 
-## 7. Cross-cutting pieces
+## 7. Answers: from a form to one list of questions (M4)
+
+`answers` is a **subgraph**: `apply/graph.py` adds
+`build_answers().compile()` as the node `"answers"`, in parallel with `tailor`.
+It reads `job_id`, `job`, `channel` from the application state and writes back
+only `answers` (its input/output schemas). `open_graph()` compiles the
+application with the checkpointer **and** the Store (`open_store()`:
+`AsyncSqliteStore` on `state/store.db`, embedding the `question` field).
+
+1. **`collect_questions`** ([answers/nodes.py](../src/jobhunt/answers/nodes.py))
+   calls `fetch_questions()` ([answers/questions.py](../src/jobhunt/answers/questions.py)):
+   Greenhouse publishes each form as JSON (`parse_greenhouse`: custom questions
+   and self-identification questions); other ATS get `standard_questions()`
+   until the browser reads their forms (M6).
+2. **`route_questions`** returns one `Send("resolve", ResolveTask)` per question.
+3. **`resolve_question`**, per question, never pausing:
+   - `resolve()` ([answers/resolvers.py](../src/jobhunt/answers/resolvers.py))
+     answers from `data/facts.toml` (loaded by `facts_for()`, cached by file
+     time): identity, current job, years and skills, notice, legal (by the
+     job's country), salary (exactly one fact), self-identification (or
+     decline), files and acknowledgements. It returns `Resolved`, `Ask` (with
+     `sensitive`) or `None`;
+   - else `bank.lookup()` ([answers/bank.py](../src/jobhunt/answers/bank.py)):
+     the exact key, or (non-sensitive only) a search hit above 0.85 that
+     passes `compatible()`;
+   - else, non-sensitive only: `fast` proposes (`Proposal`, from the masked
+     profile) and `judge` checks (`AnswerCheck`); only a confirmed proposal is used;
+   - `_finalize()` fits the answer to the options with `match_option()`; what
+     fits none becomes `ask` (required) or `skip` (optional).
+4. **`ask_you`** runs once after every task: if anything is `ask`, it calls
+   `interrupt({"kind": "questions", ...}, response_schema=QuestionsReply)` and
+   loops with per-question errors until every answer fits. The parent thread
+   pauses: the row says `waiting_kind = "questions"`.
+5. **`jobhunt answer 1`** shows the questions (`_print_payload`) and calls
+   `driver.answer_questions()`, which resumes the **parent** thread with
+   `Command(resume={"answers": {...}})`. `jobhunt reject 1` resumes with
+   `abandon: True`.
+6. **`save`** writes your answers to the bank (`bank.save`, key = hash of the
+   question) and returns `{"answers": {status, source, counts, items}}`.
+   `prepare` puts a summary of every item into the approval packet (and so into
+   its hash); `route_after_prepare` sends an abandoned attempt to `record`.
+
+## 8. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -192,10 +237,10 @@ If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
 | Budget | [core/budget.py](../src/jobhunt/core/budget.py) | counts tokens with a LangChain callback, prices them per role, hard stop per day |
 | Privacy in git | [scripts/pii_guard.py](../scripts/pii_guard.py) | pre-commit: blocks `data/`, `state/`, `.env`, private values, real emails |
 | Privacy in traces | [core/tracing.py](../src/jobhunt/core/tracing.py) | LangSmith only through an anonymizer built from `data/private_values.txt` |
-| Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py) | the profile is minimised and masked before any LLM call |
+| Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py) | the profile is minimised and masked before any LLM call; `data/facts.toml` never goes to an LLM |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
 
-## 8. How it is tested
+## 9. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -204,14 +249,19 @@ If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
 - **Graph tests:** run the compiled graph end to end and assert verdicts,
   database rows, cache hits and retry counts
   ([test_discover_graph.py](../tests/test_discover_graph.py),
-  [test_triage_graph.py](../tests/test_triage_graph.py)).
+  [test_triage_graph.py](../tests/test_triage_graph.py),
+  [test_application.py](../tests/test_application.py),
+  [test_answers_flow.py](../tests/test_answers_flow.py)). Every step of an
+  application test opens a new graph and checkpointer, like a new process.
+- **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
+  into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
   how LangGraph behaves (retries, error handlers, cache) before code depends
   on it.
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 9. Where to change things
+## 10. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -220,8 +270,12 @@ If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
 | change a threshold | `data/preferences.toml` `[triage.llm]` | same as above |
 | swap a model | `data/models.toml` `[roles.judge] model = "provider:model"` | `pytest -m live`, `jobhunt eval-triage` |
 | change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval-triage` before a real run |
+| change a fact (notice, salary, skill years) | `data/facts.toml` | nothing: the next form reads it (facts come before the bank) |
+| correct a saved answer | `jobhunt answers add "<question>" "<answer>"` (same question = same key) | `jobhunt answers list --search "..."` |
+| reuse fewer or more similar answers | `[answers] bank_min_score` in `data/preferences.toml` | a few `answers list --search` checks |
+| answer a new kind of question by rule | `answers/resolvers.py` `resolve()` | a case in `tests/test_answers_resolvers.py` |
 
-## 10. Suggested reading order
+## 11. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -234,6 +288,10 @@ If a node crashed: `jobhunt continue <#>` (`ainvoke(None, ...)`). To look back:
 4. [apply/graph.py](../src/jobhunt/apply/graph.py), then
    [apply/nodes.py](../src/jobhunt/apply/nodes.py) and
    [apply/driver.py](../src/jobhunt/apply/driver.py).
-5. [core/context.py](../src/jobhunt/core/context.py) and
+5. [answers/graph.py](../src/jobhunt/answers/graph.py), then
+   [answers/nodes.py](../src/jobhunt/answers/nodes.py),
+   [answers/bank.py](../src/jobhunt/answers/bank.py) and
+   [answers/resolvers.py](../src/jobhunt/answers/resolvers.py).
+6. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-6. Any test file next to what you just read.
+7. Any test file next to what you just read.

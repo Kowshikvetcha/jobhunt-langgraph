@@ -3,6 +3,7 @@
 M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
 M2: triage, jobs --status, show, eval-triage.
 M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
+M4: answer, answers list/add/delete/import/reindex.
 """
 
 from __future__ import annotations
@@ -37,7 +38,10 @@ DIAGRAM_GRAPHS = {
     "discover": "jobhunt.discover.graph:graph",
     "triage": "jobhunt.triage.graph:graph",
     "application": "jobhunt.apply.graph:graph",
+    "answers": "jobhunt.answers.graph:graph",
 }
+# Graphs that contain subgraphs get a second, expanded diagram (xray).
+DIAGRAM_XRAY = {"application"}
 
 STATUS_STYLE = {"ok": "green", "empty": "dim", "not_found": "yellow", "error": "red"}
 
@@ -160,6 +164,23 @@ def doctor() -> None:
         table.add_row(
             "profile (triage)", _status(None), "data/profile.md missing: run `uv run jobhunt init`"
         )
+
+    # --- facts for application forms (M4); counts only, never values ---
+    from jobhunt.answers.facts import load_facts
+
+    try:
+        facts = load_facts(s.paths.facts)
+        filled = sum(
+            1
+            for section in facts.model_dump().values()
+            for v in section.values()
+            if v not in ("", [], {})
+        )
+        detail = (f"data/facts.toml: {filled} facts filled" if s.paths.facts.exists()
+                  else "data/facts.toml missing: run `uv run jobhunt init`")  # fmt: skip
+        table.add_row("facts (answers)", _status(s.paths.facts.exists() or None), detail)
+    except Exception as exc:  # a TOML or validation error
+        table.add_row("facts (answers)", _status(False), f"data/facts.toml: {exc}"[:120])
 
     # --- budget ---
     spent = services.budget.spent_today()
@@ -572,8 +593,13 @@ def _app_runner(fn):
     services = default_services()
 
     async def go():
-        async with open_graph(services.settings) as graph:
-            return await fn(services, graph)
+        from jobhunt.core.http import HttpClient
+
+        async with (
+            open_graph(services) as graph,
+            HttpClient.from_settings(services.settings) as http,
+        ):
+            return await fn(services, graph, http)
 
     try:
         return asyncio.run(go())
@@ -608,6 +634,18 @@ def _print_payload(app: dict, payload: dict) -> None:
         if t.get("judge"):
             console.print(f"judge: {t['judge']}", highlight=False)
         return
+    if kind == "questions":
+        console.print(f"\n{len(payload['questions'])} question(s) need your answer:")
+        for i, q in enumerate(payload["questions"], 1):
+            console.print(f"\n[bold]{i}. {q['label']}[/]  [dim]({q['id']})[/]", highlight=False)
+            for n, opt in enumerate(q["options"], 1):
+                console.print(f"     {n}) {opt}", highlight=False)
+            console.print(f"   [dim]why asked: {q['why']}[/]", highlight=False)
+            if q.get("suggestion"):
+                console.print(f"   [dim]suggestion: {q['suggestion']}[/]", highlight=False)
+        for err in payload.get("errors", []):
+            console.print(f"[red]{err}[/]", highlight=False)
+        return
     p = payload["packet"]
     t = p["triage"]
     console.print(f"\nfit {t['fit_score']}/100 — {t['summary']}", highlight=False)
@@ -616,8 +654,16 @@ def _print_payload(app: dict, payload: dict) -> None:
     console.print(f"channel: {p['channel']} · mode: [bold]{p['mode']}[/]")
     console.print(f"résumé: {p['resume'].get('resume', p['resume']['status'])} "
                   f"({p['resume']['status']}, {p['resume'].get('milestone', '')})")  # fmt: skip
-    console.print(f"answers: {len(p['answers']['items'])} ({p['answers']['status']}, "
-                  f"{p['answers'].get('milestone', '')})")  # fmt: skip
+    a = p["answers"]
+    console.print(f"answers ({a.get('source', '')}):")
+    table = Table("question", "answer", "from", show_lines=False)
+    for item in a.get("items", []):
+        answer = item["answer"]
+        if isinstance(answer, list):
+            answer = "; ".join(answer)
+        shown = "[dim](left blank)[/]" if item["status"] == "skip" else str(answer)
+        table.add_row(item["label"], shown, item["source"])
+    console.print(table)
     console.print(f"form: {p['form']['status']} ({p['form'].get('milestone', '')})")
     console.print(f"packet [bold]{payload['packet_hash']}[/]")
     if payload.get("error"):
@@ -634,7 +680,7 @@ def apply(
     """Start an application thread per job (dry run); each pauses for your decision."""
     from jobhunt.apply import driver
 
-    async def run(services, graph):
+    async def run(services, graph, http):
         ids = list(job_ids or [])
         if top:
             left = services.settings.caps.portal_per_day - services.applications.opened_today()
@@ -644,7 +690,7 @@ def apply(
         if not ids:
             console.print("Nothing to start (give job ids, or --top N).")
         for job_id in ids:
-            app = await driver.start(services, graph, job_id)
+            app = await driver.start(services, graph, job_id, http=http)
             _print_app_line(app)
         if ids:
             console.print("[dim]Next: `uv run jobhunt pending`, then `review` / `approve` / "
@@ -675,7 +721,7 @@ def review(app_id: Annotated[int, typer.Argument(help="Application number (#).")
     """Show what a paused application is waiting for."""
     from jobhunt.apply import driver
 
-    async def run(services, graph):
+    async def run(services, graph, http):
         app = services.applications.get(app_id)
         _print_payload(app, await driver.waiting_payload(graph, app))
 
@@ -685,14 +731,14 @@ def review(app_id: Annotated[int, typer.Argument(help="Application number (#).")
 def _decide(app_id: int, decision: str, note: str, yes: bool) -> None:
     from jobhunt.apply import driver
 
-    async def run(services, graph):
+    async def run(services, graph, http):
         app = services.applications.get(app_id)
         payload = await driver.waiting_payload(graph, app)
         _print_payload(app, payload)
         if not yes and not typer.confirm(f"\n{decision.capitalize()} #{app_id}?", default=False):
             console.print("Nothing changed.")
             return
-        done = await driver.decide(services, graph, app_id, decision, note)
+        done = await driver.decide(services, graph, app_id, decision, note, http=http)
         console.print()
         _print_app_line(done)
 
@@ -719,13 +765,57 @@ def reject(
     _decide(app_id, "reject", note, yes)
 
 
+@app.command()
+def answer(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    set_: Annotated[
+        list[str] | None,
+        typer.Option("--set", help="QUESTION_ID=ANSWER (repeatable); an option number works too."),
+    ] = None,
+) -> None:
+    """Answer the questions an application is waiting on (they are saved to your bank).
+
+    Without --set it prompts for each. With --set it sends only those, and the
+    application asks again for whatever is still missing or invalid.
+    """
+    from jobhunt.apply import driver
+
+    given_cli: dict[str, str] = {}
+    for pair in set_ or []:
+        key, _, value = pair.partition("=")
+        given_cli[key.strip()] = value.strip()
+
+    async def run(services, graph, http):
+        app = services.applications.get(app_id)
+        payload = await driver.waiting_payload(graph, app)
+        if payload.get("kind") != "questions":
+            console.print(f"#{app_id} is waiting for your {payload.get('kind')}, not answers.")
+            return
+        _print_payload(app, payload)
+        answers: dict[str, str] = {}
+        for q in payload["questions"]:
+            value = given_cli.get(q["id"])
+            if value is None and given_cli:
+                continue  # --set never prompts: the graph re-asks what is still missing
+            if value is None:
+                value = typer.prompt(f"\n{q['label']}", default=q.get("suggestion") or "")
+            if q["options"] and value.isdigit() and 1 <= int(value) <= len(q["options"]):
+                value = q["options"][int(value) - 1]  # "2" -> the second option
+            answers[q["id"]] = value
+        done = await driver.answer_questions(services, graph, app_id, answers, http=http)
+        console.print()
+        _print_app_line(done)
+
+    _app_runner(run)
+
+
 @app.command("continue")
 def continue_cmd(app_id: Annotated[int, typer.Argument(help="Application number (#).")]) -> None:
     """Carry on an application that stopped on an error, from its last checkpoint."""
     from jobhunt.apply import driver
 
-    async def run(services, graph):
-        _print_app_line(await driver.continue_(services, graph, app_id))
+    async def run(services, graph, http):
+        _print_app_line(await driver.continue_(services, graph, app_id, http=http))
 
     _app_runner(run)
 
@@ -757,7 +847,7 @@ def history(
     """The thread's checkpoints, newest first (time travel, read-only)."""
     from jobhunt.apply import driver
 
-    async def run(services, graph):
+    async def run(services, graph, http):
         app = services.applications.get(app_id)
         if at:
             values = await driver.state_at(graph, app, at)
@@ -787,11 +877,120 @@ def prune_threads(
     """Delete old checkpoints of finished attempts (their records stay)."""
     from jobhunt.apply import driver
 
-    async def run(services, graph):
+    async def run(services, graph, http):
         pruned = await driver.prune(services, graph, days)
         console.print(f"pruned the checkpoints of {len(pruned)} finished attempt(s)")
 
     _app_runner(run)
+
+
+# ---------------------------------------------------------------------------
+# M4: the answer bank (LangGraph Store)
+# ---------------------------------------------------------------------------
+answers_app = typer.Typer(help="Your bank of screening-question answers (the Store).")
+app.add_typer(answers_app, name="answers")
+
+
+def _bank_runner(fn):
+    from jobhunt.answers.nodes import bank_namespace
+    from jobhunt.apply.driver import open_store
+
+    services = default_services()
+
+    async def go():
+        async with open_store(services) as store:
+            return await fn(store, bank_namespace(services))
+
+    return asyncio.run(go())
+
+
+@answers_app.command("list")
+def answers_list(
+    search: Annotated[str | None, typer.Option(help="Find by meaning, e.g. 'notice'.")] = None,
+    limit: Annotated[int, typer.Option(help="How many to show.")] = 50,
+) -> None:
+    """Saved answers (searched by meaning with --search)."""
+    from jobhunt.answers import bank
+
+    async def run(store, ns):
+        table = Table("key", "question", "answer", "from", "score" if search else "saved")
+        for item in await bank.all_items(store, ns, query=search, limit=limit):
+            v = item.value
+            answer = "; ".join(v["answer"]) if isinstance(v["answer"], list) else str(v["answer"])
+            last = f"{item.score:.2f}" if search else v.get("saved_at", "")[:10]
+            table.add_row(item.key, v["question"], answer[:60], v.get("source", ""), last)
+        console.print(table)
+        console.print(f"[dim]namespace {ns}[/]")
+
+    _bank_runner(run)
+
+
+@answers_app.command("add")
+def answers_add(
+    question: Annotated[str, typer.Argument(help="The question, as forms ask it.")],
+    text: Annotated[str, typer.Argument(help="Your answer.")],
+) -> None:
+    """Save (or replace) your answer to a question."""
+    from jobhunt.answers import bank
+
+    async def run(store, ns):
+        key = await bank.save(store, ns, question, text, source="you (cli)")
+        console.print(f"saved as {key}")
+
+    _bank_runner(run)
+
+
+@answers_app.command("delete")
+def answers_delete(key: Annotated[str, typer.Argument(help="Key from `answers list`.")]) -> None:
+    """Delete a saved answer."""
+
+    async def run(store, ns):
+        await store.adelete(ns, key)
+        console.print(f"deleted {key}")
+
+    _bank_runner(run)
+
+
+@answers_app.command("import")
+def answers_import(
+    path: Annotated[Path, typer.Argument(help='A JSON object {"question": "answer", ...}.')],
+) -> None:
+    """Import question -> answer pairs (keys starting with "_" are skipped)."""
+    import json
+
+    from jobhunt.answers import bank
+
+    pairs = json.loads(path.read_text(encoding="utf-8"))
+
+    async def run(store, ns):
+        n = 0
+        for question, value in pairs.items():
+            if question.startswith("_") or not isinstance(value, str) or not value.strip():
+                continue
+            await bank.save(store, ns, question, value.strip(), source=f"imported:{path.name}")
+            n += 1
+        console.print(f"imported {n} answers from {path.name}")
+
+    _bank_runner(run)
+
+
+@answers_app.command("reindex")
+def answers_reindex() -> None:
+    """Copy answers saved under another embedding model into the current one."""
+    from jobhunt.answers import bank
+
+    async def run(store, ns):
+        moved = 0
+        for other in await store.alist_namespaces(prefix=("answers",)):
+            if tuple(other) == tuple(ns):
+                continue
+            for item in await store.asearch(tuple(other), limit=10_000):
+                v = item.value
+                await bank.save(store, ns, v["question"], v["answer"], v.get("source", ""))
+                moved += 1
+        console.print(f"re-embedded {moved} answers into {ns}")
+
+    _bank_runner(run)
 
 
 @app.command()
@@ -825,10 +1024,19 @@ def diagrams() -> None:
         # LEARN: get_graph() inspects the compiled graph's nodes and edges;
         # draw_mermaid() renders text locally (draw_mermaid_png would call an
         # external web service, so we avoid it).
-        mermaid = graph.get_graph().draw_mermaid()
-        path = out_dir / f"{name}.md"
-        path.write_text(f"# Graph: `{name}`\n\n```mermaid\n{mermaid}```\n", encoding="utf-8")
-        console.print(f"wrote {path.relative_to(out_dir.parent.parent)}")
+        views = [(name, graph.get_graph().draw_mermaid())]
+        if name in DIAGRAM_XRAY:
+            # LEARN: xray=1 draws each subgraph node's own nodes inside it.
+            # Inner node ids come out as "answers\3asave" (an escaped ':'),
+            # which some Mermaid renderers reject; "answers__save" is safe.
+            xray = graph.get_graph(xray=1).draw_mermaid().replace("\\3a", "__")
+            views.append((f"{name}_xray", xray))
+        for title, mermaid in views:
+            path = out_dir / f"{title}.md"
+            path.write_text(
+                f"# Graph: `{title}`\n\n```mermaid\n{mermaid}```\n", encoding="utf-8", newline="\n"
+            )
+            console.print(f"wrote {path.relative_to(out_dir.parent.parent)}")
 
 
 if __name__ == "__main__":

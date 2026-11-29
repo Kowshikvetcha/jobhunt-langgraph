@@ -1,0 +1,61 @@
+# data/facts.toml: your confirmed facts for application forms (gitignored).
+# `jobhunt init` copies this file; replace the fictional values with yours.
+#
+# Rules answer form questions from these facts and nothing else. A question
+# whose fact is missing here is asked (`jobhunt answer <#>`), never guessed.
+# These facts are never sent to an LLM. List the private ones (name, email,
+# phone, salary) in data/private_values.txt too, so traces mask them.
+
+[identity]
+first_name = "Jane"
+last_name = "Example"
+full_name = "Jane Q. Example"
+email = "jane.example@example.com"
+phone = "555 0100"            # as you type it in forms
+phone_e164 = "+15550100"
+city = "Springfield"
+state = "Example State"
+country = "Exampleland"
+location = "Springfield, Example State, Exampleland"
+linkedin = "https://www.linkedin.com/in/jane-example"
+github = "https://github.com/jane-example"
+website = ""
+
+[work]
+years_experience = "4"
+currently_working = "Yes"
+current_company = "Example Retail Co"
+current_title = "Data Engineer"
+notice_days = "30"            # 0 = can start immediately
+employers = ["Example Retail Co", "Example Analytics"]
+us_hours = "No"
+
+# "home" = your country ([triage.gates] home_names); "foreign" = any other.
+[work_authorization.home]
+authorized = "Yes"
+sponsorship = "No"
+
+[work_authorization.foreign]
+authorized = "No"
+sponsorship = "Yes"
+
+[salary]
+current = "1,200,000 EXD"
+expected_home = "1,500,000 EXD"
+expected_foreign = ""
+home_currency = "EXD"
+foreign_currency = "USD"
+
+[eeo]
+mode = "decline"              # "answer" uses the values below; "decline" picks the decline option
+gender = ""
+race = ""
+veteran = ""
+disability = ""
+hispanic = ""
+
+[skills]
+unlisted_years = ""           # a skill NOT on your profile: "" asks you, "1" answers 1
+
+[skills.years]                # years for one skill when it differs from your total
+# mlops = "2"

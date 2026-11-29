@@ -28,7 +28,12 @@ def test_init_creates_folders_and_starter_files(tmp_path: Path):
         "data/private_values.txt",
         "data/boards.json",
         "data/profile.md",
+        "data/facts.toml",
     }
+    # the facts template parses into the Facts model
+    from jobhunt.answers.facts import load_facts
+
+    assert load_facts(root / "data" / "facts.toml").work.notice_days == "30"
     # the boards template is valid and every listed ATS is supported
     from jobhunt.discover.registry import load_boards_file
 

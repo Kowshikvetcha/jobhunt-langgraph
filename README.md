@@ -8,13 +8,17 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 3 (application threads).** Discover fetches every
-> configured ATS board and remote feed in parallel (~115 sources, ~19,000
-> postings in under 40 s). Triage narrows them with rules, then an LLM fit
-> assessment and a judge for borderline cases (~$0.25 a full run; re-runs come
-> from a cache). Each application is a checkpointed thread that pauses for your
-> review and approval and resumes from any later command (dry run; filling and
-> submitting forms come in M4–M6). See the [roadmap](docs/learn/00-roadmap.md).
+> **Status: Milestone 4 (answer bank).** Discover fetches every configured
+> ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
+> 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
+> for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
+> application is a checkpointed thread that pauses for your review and approval
+> and resumes from any later command. It reads the posting's form and answers
+> each question from your facts, your past answers (LangGraph's Store, searched
+> by meaning) or a judge-checked LLM proposal, and asks you the rest in one
+> pause (on a real 26-question form: 19 answered, 7 asked). Still a dry run:
+> tailoring, filling and submitting come in M5–M6. See the
+> [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -48,7 +52,8 @@ uv sync                                  # creates .venv on uv-managed CPython 3
 uv run jobhunt init                      # creates data/, state/, .env and the data/ templates
 #   then: put OPENAI_API_KEY in .env, list your private values in data/private_values.txt,
 #   the job boards you follow in data/boards.json, your experience in data/profile.md,
-#   and your gate settings in data/preferences.toml ([triage.gates], see config/settings.toml)
+#   your gate settings in data/preferences.toml ([triage.gates], see config/settings.toml)
+#   and your confirmed answers in data/facts.toml (see samples/facts.example.toml)
 uv run pre-commit install                # blocks personal data from commits
 uv run jobhunt doctor                    # checks Python, .env, models, storage, boards, privacy
 uv run jobhunt hello                     # runs the first learning graph
@@ -61,8 +66,11 @@ uv run jobhunt show <job id>             # why: requirements, evidence, judge
 uv run jobhunt eval-triage               # labelled sample set (~$0.01)
 uv run jobhunt apply --top 3             # one thread per job, each pauses for you (M3)
 uv run jobhunt pending                   # what waits for your decision
-uv run jobhunt review 1                  # the packet behind application #1
+uv run jobhunt review 1                  # the questions or packet behind application #1
+uv run jobhunt answer 1                  # answer its open questions (saved to your bank) (M4)
 uv run jobhunt approve 1                 # or: reject 1 --note "why"
+uv run jobhunt answers list              # your answer bank; --search "notice period"
+uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)
 uv run pytest                            # offline tests (fake models)
 uv run pytest -m live                    # one real call per model role
@@ -84,6 +92,8 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [06 Models, judges, cost](docs/learn/06-models-judges-cost.md) | model roles, `CachePolicy` + `SqliteCache`, budget as an exception, retries vs SDK retries |
 | [07 Checkpoints and threads](docs/learn/07-checkpoints-threads.md) | `AsyncSqliteSaver`, thread per attempt, durability, crash recovery, time travel |
 | [08 Interrupts](docs/learn/08-interrupts.md) | `interrupt()` + `response_schema`, `Command(resume=)`, resuming from another process, leases |
+| [09 The Store](docs/learn/09-store-memory.md) | long-term memory across threads, namespaces, an embedding index, why a similarity score is not enough |
+| [10 Subgraphs](docs/learn/10-subgraphs.md) | a compiled graph as a node, input/output schemas, a pause inside a subgraph, one batched interrupt |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

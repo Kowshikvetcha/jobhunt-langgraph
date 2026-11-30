@@ -200,6 +200,53 @@ MIGRATIONS: list[str] = [
         used_at    TEXT NOT NULL
     );
     """,
+    # 6 — M8: mail about your applications, and where each job stands
+    """
+    -- One row per Gmail message the tracker has seen (ADR-037/038). Bodies are
+    -- never stored: only the sender, subject, Gmail's snippet and a short quote.
+    CREATE TABLE mail (
+        id             TEXT PRIMARY KEY,         -- Gmail's message id
+        thread_id      TEXT,
+        received_at    TEXT NOT NULL,            -- ISO UTC
+        sender         TEXT NOT NULL DEFAULT '', -- "Name <address>"
+        subject        TEXT NOT NULL DEFAULT '',
+        snippet        TEXT NOT NULL DEFAULT '',
+        status         TEXT NOT NULL CHECK (status IN
+                       ('new', 'ignored', 'pending', 'classified', 'unclassified')),
+        reason         TEXT,                     -- why ignored / unclassified / unmatched
+        category       TEXT CHECK (category IN ('confirmation', 'rejection', 'interview',
+                       'assessment', 'offer', 'recruiter', 'other')),
+        company        TEXT,                     -- as the mail names it
+        role           TEXT,
+        evidence       TEXT,                     -- a short quote from the mail
+        job_id         TEXT REFERENCES jobs(id), -- matched (by code, or by you)
+        application_id INTEGER REFERENCES applications(id),
+        matched_by     TEXT,                     -- how: 'company', 'company+title', 'you'
+        run_id         TEXT NOT NULL,
+        classified_at  TEXT
+    );
+    CREATE INDEX mail_status ON mail(status);
+    CREATE INDEX mail_job ON mail(job_id);
+
+    CREATE TABLE mail_runs (
+        run_id      TEXT PRIMARY KEY,
+        started_at  TEXT NOT NULL,
+        finished_at TEXT,
+        since_epoch INTEGER NOT NULL,            -- read mail received after this
+        until_epoch INTEGER,                     -- the newest mail read: the next run's start
+        summary     TEXT
+    );
+
+    -- Where each job you applied to stands, from its mail. Moves forward only
+    -- (applied < confirmation < assessment < interview < offer); a rejection ends it.
+    CREATE TABLE job_progress (
+        job_id     TEXT PRIMARY KEY REFERENCES jobs(id),
+        stage      TEXT NOT NULL,
+        stage_at   TEXT NOT NULL,                -- when the mail that set it arrived
+        mail_id    TEXT REFERENCES mail(id),
+        updated_at TEXT NOT NULL
+    );
+    """,
 ]
 
 

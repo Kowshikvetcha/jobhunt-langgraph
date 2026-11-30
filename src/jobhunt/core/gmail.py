@@ -1,5 +1,6 @@
-"""Reading Gmail: a health check before live submits, and Greenhouse's emailed
-security code after the click (ported from jh/apply.py and jh/safety.py).
+"""Reading Gmail: a health check before live submits, Greenhouse's emailed
+security code after the click (ported from jh/apply.py and jh/safety.py), and
+the tracker's reads (M8: new message ids, their headers, a body on request).
 
 Some Greenhouse boards answer a submit with "enter the 8-character security
 code we emailed you". The code is read from your mailbox, never guessed:
@@ -17,7 +18,9 @@ The API is synchronous; callers wrap these calls in asyncio.to_thread.
 from __future__ import annotations
 
 import base64
+import html
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -85,22 +88,78 @@ def message_text(payload: dict[str, Any]) -> str:
     )  # fmt: skip
 
 
+def _header(payload: dict[str, Any], name: str) -> str:
+    for h in payload.get("headers") or []:
+        if (h.get("name") or "").lower() == name.lower():
+            return h.get("value") or ""
+    return ""
+
+
+# Never your own mail, drafts, chats, spam or trash (M8 tracker).
+INBOX_QUERY = "-in:sent -in:drafts -in:chats -in:spam -in:trash -from:me"
+
+
 class GmailReader:
     """Gmail API access with an authorized-user token file (read-only use)."""
 
     def __init__(self, token_path: str | Path) -> None:
         self.token_path = Path(token_path) if token_path else None
+        # LEARN: Google's API client is not thread-safe, and the tracker reads
+        # bodies from several worker threads at once (asyncio.to_thread): one
+        # client per thread.
+        self._local = threading.local()
 
     def _service(self) -> Any:
         if self.token_path is None or not self.token_path.exists():
             raise GmailUnavailable(
                 "no Gmail token: set [gmail] token_path in data/preferences.toml"
             )
-        from google.oauth2.credentials import Credentials
-        from googleapiclient.discovery import build
+        if getattr(self._local, "service", None) is None:
+            from google.oauth2.credentials import Credentials
+            from googleapiclient.discovery import build
 
-        creds = Credentials.from_authorized_user_file(str(self.token_path))
-        return build("gmail", "v1", credentials=creds, cache_discovery=False)
+            creds = Credentials.from_authorized_user_file(str(self.token_path))
+            self._local.service = build("gmail", "v1", credentials=creds,
+                                        cache_discovery=False)  # fmt: skip
+        return self._local.service
+
+    # ---------------------------------------------------------- the tracker (M8)
+    def list_since(self, after_epoch: float, limit: int) -> list[str]:
+        """Ids of messages received after `after_epoch`, newest first (Gmail's order)."""
+        users = self._service().users()
+        q = f"after:{int(after_epoch)} {INBOX_QUERY}"
+        ids: list[str] = []
+        page = None
+        while len(ids) < limit:
+            size = min(500, limit - len(ids))
+            res = users.messages().list(userId="me", q=q, pageToken=page,
+                                        maxResults=size).execute()  # fmt: skip
+            ids += [m["id"] for m in res.get("messages", [])]
+            page = res.get("nextPageToken")
+            if not page:
+                break
+        return ids
+
+    def meta(self, msg_id: str) -> dict[str, Any]:
+        """Sender, subject, date and Gmail's snippet: the body is not downloaded."""
+        m = (
+            self._service()
+            .users()
+            .messages()
+            .get(userId="me", id=msg_id, format="metadata", metadataHeaders=["From", "Subject"])
+            .execute()
+        )
+        payload = m.get("payload", {})
+        return {"id": m["id"], "thread_id": m.get("threadId"),
+                "received_epoch": int(m.get("internalDate", "0")) // 1000,
+                "sender": _header(payload, "From"), "subject": _header(payload, "Subject"),
+                "snippet": html.unescape(m.get("snippet", ""))}  # fmt: skip
+
+    def body(self, msg_id: str) -> str:
+        """The message's text (plain part, else visible HTML text)."""
+        m = self._service().users().messages().get(userId="me", id=msg_id,
+                                                   format="full").execute()  # fmt: skip
+        return message_text(m.get("payload", {})) or html.unescape(m.get("snippet", ""))
 
     def health(self) -> tuple[bool, str]:
         """(ok, detail). Any error is a failed check."""

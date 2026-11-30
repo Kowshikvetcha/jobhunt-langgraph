@@ -41,6 +41,7 @@ DIAGRAM_GRAPHS = {
     "application": "jobhunt.apply.graph:graph",
     "answers": "jobhunt.answers.graph:graph",
     "tailor": "jobhunt.tailor.graph:graph",
+    "tracker": "jobhunt.tracker.graph:graph",
 }
 # Graphs that contain subgraphs get a second, expanded diagram (xray).
 DIAGRAM_XRAY = {"application"}
@@ -267,6 +268,15 @@ def doctor() -> None:
         _status(True if fa.enabled else None),
         f"on (role {fa.role}, ≤{fa.max_model_calls} model calls): reads forms the page "
         "does not label" if fa.enabled else "off: such forms are handed to you (\\[form_agent])",
+    )  # fmt: skip
+
+    # --- the tracker (M8) ---
+    last = services.mail.last_run() if services.mail is not None else None
+    table.add_row(
+        "tracker",
+        _status(True if last else None),
+        f"last run {last['finished_at'][:16]}; mail: {services.mail.counts()}" if last
+        else "never run: `jobhunt track` (needs Gmail)",
     )  # fmt: skip
 
     console.print(table)
@@ -1219,6 +1229,157 @@ def prune_threads(
 # ---------------------------------------------------------------------------
 # M4: the answer bank (LangGraph Store)
 # ---------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# The tracker (M8): replies about your applications, from Gmail
+# --------------------------------------------------------------------------
+CATEGORY_STYLE = {"confirmation": "cyan", "rejection": "red", "interview": "green",
+                  "assessment": "yellow", "offer": "bold green", "recruiter": "dim",
+                  "other": "white"}  # fmt: skip
+
+
+@app.command()
+def track(
+    days: Annotated[
+        int, typer.Option(help="Read this many days back instead of from the last run.")
+    ] = 0,
+    limit: Annotated[int, typer.Option(help="At most this many messages.")] = 0,
+    llm: Annotated[bool, typer.Option(help="Sort job-related mail with the LLM.")] = True,
+) -> None:
+    """Read new Gmail, sort the replies about your applications, match them (M8)."""
+    from jobhunt.core.context import AppContext
+    from jobhunt.core.gmail import GmailUnavailable
+    from jobhunt.core.tracing import traced
+    from jobhunt.tracker.graph import graph
+
+    services = default_services()
+    s = services.settings
+    if services.gmail is None:
+        console.print("[red]no Gmail token:[/] set \\[gmail] token_path in data/preferences.toml")
+        raise typer.Exit(1)
+    inputs: dict = {"llm": llm and s.tracker.llm}
+    if days:
+        inputs["days"] = days
+    if limit:
+        inputs["limit"] = limit
+
+    async def run() -> dict:
+        summary: dict = {}
+        # LEARN: "updates" and "custom" at once (chapter 15): every classify
+        # batch's update arrives as soon as THAT batch finishes, not when all do.
+        async for mode, chunk in graph.astream(
+            inputs,
+            context=AppContext(services=services),
+            config={"max_concurrency": s.tracker.max_concurrency},
+            stream_mode=["updates", "custom"],
+        ):
+            if mode == "custom":
+                if chunk["step"] == "fetched":
+                    console.print(f"read {chunk['new']} new message(s)")
+                elif chunk["step"] == "screened":
+                    console.print(f"{chunk['ignored']} not about an application; "
+                                  f"{chunk['to_sort']} to sort")  # fmt: skip
+                continue
+            for node, update in chunk.items():
+                for r in (update or {}).get("sorted", []):
+                    cat = r.get("category") or r["status"]
+                    style = CATEGORY_STYLE.get(cat, "yellow")
+                    console.print(f"  [{style}]{cat:<13}[/] {r['id']}"
+                                  + (f"  [dim]{r['why']}[/]" if r.get("why") else ""),
+                                  highlight=False)  # fmt: skip
+                if node == "finish":
+                    summary = update["summary"]
+        return summary
+
+    try:
+        with traced(s, tags=["tracker"]):
+            summary = asyncio.run(run())
+    except GmailUnavailable as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    sorted_ = ", ".join(f"{n} {c}" for c, n in sorted(summary["sorted"].items())) or "none"
+    console.print(
+        f"\n[bold]{summary['fetched']} new[/]: {summary['ignored']} ignored, sorted: {sorted_}"
+        f"; {summary['unclassified']} unsorted, {summary['still_pending']} waiting. "
+        f"Matched to an application: [bold]{summary['matched']}[/]."
+    )
+    for m in summary["moved"]:
+        console.print(f"  {m['job_id']} → [bold]{m['stage']}[/]", highlight=False)
+    if summary["unmatched"]:
+        n = len(summary["unmatched"])
+        console.print(f"[yellow]{n} not matched[/]: `jobhunt mail list --unmatched`, "
+                      "then `jobhunt mail link <mail> <job>`")  # fmt: skip
+    if not summary["llm"]:
+        console.print("[dim]LLM off: job-related mail waits, unsorted.[/]")
+
+
+mail_app = typer.Typer(help="Mail the tracker read about your applications (M8).")
+app.add_typer(mail_app, name="mail")
+
+
+@mail_app.command("list")
+def mail_list(
+    unmatched: Annotated[bool, typer.Option(help="Only mail not tied to a job.")] = False,
+    category: Annotated[str | None, typer.Option(help="e.g. interview, rejection")] = None,
+    all_: Annotated[
+        bool, typer.Option("--all", help="Also ignored, waiting and unsorted.")
+    ] = False,
+    limit: Annotated[int, typer.Option(help="How many.")] = 30,
+) -> None:
+    """Sorted mail, newest first: category, company, the quote, the job it is about."""
+    store = default_services().mail
+    statuses = ("classified", "unclassified", "pending", "ignored") if all_ else ("classified",)
+    rows = store.listing(statuses=statuses, unmatched=unmatched, category=category, limit=limit)
+    table = Table("received", "mail id", "category", "company / subject", "job", show_lines=False)
+    for r in rows:
+        cat = r["category"] or r["status"]
+        what = r["company"] or r["subject"]
+        job = r["job_id"] or f"[dim]{(r['reason'] or '')[:40]}[/]"
+        table.add_row(r["received_at"][:10], r["id"],
+                      f"[{CATEGORY_STYLE.get(cat, 'white')}]{cat}[/]", what[:50], job)  # fmt: skip
+    console.print(table)
+    if not rows:
+        console.print("nothing yet: `jobhunt track`")
+
+
+@mail_app.command("link")
+def mail_link(
+    mail_id: Annotated[str, typer.Argument(help="A mail id from `jobhunt mail list`.")],
+    job_id: Annotated[str, typer.Argument(help="The job it is about.")],
+) -> None:
+    """Tie a mail to a job yourself (the tracker could not tell which)."""
+    store = default_services().mail
+    try:
+        row = store.get(mail_id)
+    except KeyError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    if not store.job_exists(job_id):
+        console.print(f"[red]no job {job_id}[/]")
+        raise typer.Exit(1)
+    app_id = next((c["application_id"] for c in store.candidates() if c["job_id"] == job_id), None)
+    store.matched(mail_id, job_id, app_id, "you")
+    from jobhunt.tracker.rules import STAGE
+
+    stage = STAGE.get(row["category"] or "")
+    moved = bool(stage) and store.advance(job_id, stage, row["received_at"], mail_id)
+    console.print(f"{mail_id} → {job_id}" + (f": now [bold]{stage}[/]" if moved else ""))
+
+
+@app.command()
+def progress(limit: Annotated[int, typer.Option(help="How many.")] = 50) -> None:
+    """Where each job you applied to stands, from its mail (M8)."""
+    rows = default_services().mail.progress(limit)
+    table = Table("job", "company", "title", "stage", "since", "mails", show_lines=False)
+    for r in rows:
+        style = CATEGORY_STYLE.get(r["stage"], "white")
+        table.add_row(r["job_id"], r["company"][:28], r["title"][:40],
+                      f"[{style}]{r['stage']}[/]", (r["stage_at"] or r["applied_at"] or "")[:10],
+                      str(r["mails"]))  # fmt: skip
+    console.print(table)
+    if not rows:
+        console.print("no applications sent yet")
+
+
 answers_app = typer.Typer(help="Your bank of screening-question answers (the Store).")
 app.add_typer(answers_app, name="answers")
 

@@ -190,3 +190,61 @@ class FormReaderModel(FakeToolChatModel):
 
 def form_reader(behaviour: str = "") -> FormReaderModel:
     return FormReaderModel(messages=iter([]), behaviour=behaviour, disable_streaming=True)
+
+
+class MailReaderModel(FakeToolChatModel):
+    """A fake model that sorts the emails in its prompt the way the tracker asks
+    (tracker/prompts.py), deciding from each email's own text, so a test does
+    not depend on which batch an email lands in. Its rules (a test oracle):
+    "unfortunately" -> rejection, "interview" -> interview, "assessment" ->
+    assessment, "offer letter" -> offer, "received your application" ->
+    confirmation, "came across your profile" -> recruiter, else other; company
+    and role from "... for <role> at <Company>."; the quote is the sentence
+    that decided it.
+
+    `behaviour`, in a BATCH call only (a single email is answered correctly,
+    unless "always_invent"): "drop" leaves the last email out, "invent" quotes
+    text that is not in the email, "crosstalk" swaps the first two emails' answers.
+    """
+
+    behaviour: str = ""
+    prompts: list[str] = Field(default_factory=list)
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        text = str(messages[-1].content)
+        self.prompts.append(text)
+        emails = re.findall(r'<email id="(e\d+)">\n(.*?)\n</email>', text, re.S)
+        items = [self._sort(eid, body) for eid, body in emails]
+        bad = self.behaviour if len(items) > 1 or self.behaviour == "always_invent" else ""
+        if bad == "drop":
+            items = items[:-1]
+        elif bad in ("invent", "always_invent"):
+            items[0]["evidence"] = "we are delighted to welcome you aboard tomorrow"
+        elif bad == "crosstalk" and len(items) > 1:
+            items[0]["id"], items[1]["id"] = items[1]["id"], items[0]["id"]
+        from jobhunt.tracker.prompts import MailBatch
+
+        msg = structured(MailBatch, items=items)
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    @staticmethod
+    def _sort(eid: str, body: str) -> dict[str, Any]:
+        rules = (("unfortunately", "rejection"), ("interview", "interview"),
+                 ("assessment", "assessment"), ("offer letter", "offer"),
+                 ("received your application", "confirmation"),
+                 ("came across your profile", "recruiter"))  # fmt: skip
+        sentences = re.split(r"(?<=[.!?])\s+|\n", body)
+        category, evidence = "other", next((s for s in sentences if len(s) > 12), body[:60])
+        for word, cat in rules:
+            hit = next((s for s in sentences if word in s.lower()), None)
+            if hit:
+                category, evidence = cat, hit
+                break
+        m = re.search(r".*\bfor (?:the )?(.+?) (?:role |position )?at ([A-Z][\w&]*"
+                      r"(?: [A-Z][\w&]*)*)", body)  # fmt: skip
+        return {"id": eid, "category": category, "evidence": evidence.strip(),
+                "company": m.group(2) if m else "", "role": m.group(1) if m else ""}  # fmt: skip
+
+
+def mail_reader(behaviour: str = "") -> MailReaderModel:
+    return MailReaderModel(messages=iter([]), behaviour=behaviour, disable_streaming=True)

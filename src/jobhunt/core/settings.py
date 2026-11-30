@@ -200,6 +200,36 @@ class GmailSettings(BaseModel):
     token_path: str = ""
 
 
+class TrackerSettings(BaseModel):
+    """The tracker (M8, ADR-037/038): replies about your applications, read from Gmail."""
+
+    # The first run reads this many days back; later runs start where the last ended.
+    lookback_days: int = Field(30, ge=1)
+    # Messages read per run (the oldest first; the rest wait for the next run).
+    max_messages: int = Field(300, ge=1)
+    # An LLM sorts the job-related mail (role below); false: nothing is sorted,
+    # job-related mail waits as "pending" for a run with the LLM on.
+    llm: bool = True
+    role: str = "fast"
+    batch_size: int = Field(6, ge=1, le=20)  # emails per LLM call
+    max_concurrency: int = Field(4, ge=1)  # LLM calls at the same time
+    excerpt_chars: int = Field(1500, ge=200)  # of each body, after masking
+    # Senders whose mail is about applications (ATS and job sites), in
+    # addition to mail naming a company you applied to.
+    ats_domains: list[str] = Field(default_factory=lambda: [
+        "greenhouse.io", "greenhouse-mail.io", "lever.co", "ashbyhq.com", "workable.com",
+        "workablemail.com", "smartrecruiters.com", "recruitee.com", "breezy.hr",
+        "myworkday.com", "myworkdayjobs.com", "icims.com", "taleo.net", "successfactors.com",
+        "avature.net", "jobvite.com", "naukri.com",
+    ])  # fmt: skip
+    # Subjects that are never about one of your applications (alerts, codes).
+    ignore_subjects: list[str] = Field(default_factory=lambda: [
+        r"security code", r"verification code", r"verify your (e-?mail|account)",
+        r"one[- ]time password|\botp\b", r"job alert", r"jobs? (for|matching|recommended)",
+        r"recommended jobs", r"new jobs", r"newsletter", r"webinar", r"password reset",
+    ])  # fmt: skip
+
+
 class FormAgentSettings(BaseModel):
     """The form agent (M6c, ADR-033): reads a form whose own labels do not explain it."""
 
@@ -336,6 +366,7 @@ class AppSettings(BaseModel):
     gmail: GmailSettings = GmailSettings()
     form_agent: FormAgentSettings = FormAgentSettings()
     naukri: NaukriSettings = NaukriSettings()
+    tracker: TrackerSettings = TrackerSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

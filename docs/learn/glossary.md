@@ -32,7 +32,7 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Route interception** | Playwright's `page.route`: answer a page's requests yourself, so tests run real browser code against local HTML. (M6a) |
 | **Failure snapshot** (this repo) | Screenshot + HTML of the page saved when a form step fails, under `state/artifacts/snapshots/`. (M6a) |
 | **Reversible masking** (this repo) | Private values replaced by numbered placeholders (`[private-1]`) before an LLM call and restored in its output (`core.pii.Masker`). (M5) |
-| **Streaming / `stream_mode`** | Getting results while the graph runs: `updates` (per-node changes), `values` (full state), `messages` (LLM tokens), `custom`. |
+| **Streaming / `stream_mode`** | Getting results while the graph runs: `updates` (per-node changes; a parallel task's as soon as it finishes), `values` (full state), `messages` (LLM tokens), `custom`. Several modes at once yield `(mode, chunk)`. (M1, M7, M8) |
 | **Agent Server / `langgraph dev`** | The server that hosts graphs listed in `langgraph.json`; Studio talks to it. |
 | **Studio** | Visual debugger for graphs served by an Agent Server. |
 | **LangSmith** | LangChain's tracing/evaluation service. Here always used through an anonymizer. |
@@ -78,6 +78,10 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Custom stream** | `runtime.stream_writer(data)` in a node emits `data` on `stream_mode="custom"`; ask for several modes and `astream` yields `(mode, chunk)`. (M7) |
 | **Site source** (this repo) | A discover source read in your logged-in browser instead of over HTTP (`site:naukri`), sent to its own node, `scan_site`. (M7) |
 | **Drawer** (this repo) | Naukri's chat panel that asks a recruiter's questions after Apply, one at a time; its last Save applies. (M7) |
+| **Batch classification** | Sorting many items with an LLM: one call each (`Send`), `model.abatch(...)` (many calls in one node), or several items per call (cheaper; check for left-out items and cross-talk). The tracker sends batches of 6 per call. (M8) |
+| **Cross-talk** | In a several-items-per-call answer, one item's facts written on another. Caught by requiring a quote from that very item. (M8) |
+| **Screen** (this repo) | The tracker's rules over sender, subject and snippet that decide whether a mail is read further; ignored mail is never downloaded. (M8) |
+| **Job progress** (this repo) | Where a sent application stands from its mail: applied < confirmation < assessment < interview < offer; a rejection ends it. `jobhunt progress`. (M8) |
 | **Withdrawn** (this repo) | `attempts.withdrawn()`: a recorded Naukri click turned into "not sent" because the drawer was closed before its Save AND the job page offers Apply again. The one automatic "not sent" after a click. (M7) |
 | **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M1 job upserts; M6b submits) |
 | **ADR** | Architecture Decision Record: a short document recording one decision, its alternatives and trade-offs (`docs/decisions/`). |

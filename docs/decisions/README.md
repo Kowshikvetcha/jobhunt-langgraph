@@ -42,3 +42,5 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [034](ADR-034-handoff-to-you.md) | **Hand-off to you** for forms nothing here should fill; your "applied" recorded as a confirmed attempt | M6c |
 | [035](ADR-035-naukri-scan-in-the-browser.md) | **Naukri searched in your logged-in Chrome** as a site source in discover: its own node, an idle timeout with heartbeats, a posting saved only with its full description | M7 |
 | [036](ADR-036-naukri-apply-after-approval.md) | **Naukri: approval before the Apply click**; the drawer answered only from your approved answers, rules and saved answers; any other question closes it before its Save (checked live: nothing sent) and comes back to you | M7 |
+| [037](ADR-037-tracker-rules-batched-llm-code-match.md) | **The tracker**: rules screen the mail, an LLM sorts what is left in checked batches (ids, a quote from that email, re-asked alone), code matches it to your application; progress moves forward only | M8 |
+| [038](ADR-038-mail-privacy.md) | **Mail privacy**: metadata first (ignored mail never downloaded), masked and trimmed excerpts to the model, no body stored or in graph state | M8 |

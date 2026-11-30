@@ -1,6 +1,8 @@
 {
   "$schema": "https://langgra.ph/schema.json",
-  "dependencies": ["."],
+  "dependencies": [
+    "."
+  ],
   "graphs": {
     "jd_summary": "./src/jobhunt/playground/jd_summary.py:graph",
     "discover": "./src/jobhunt/discover/graph.py:graph",
@@ -8,6 +10,7 @@
     "application": "./src/jobhunt/apply/graph.py:graph",
     "answers": "./src/jobhunt/answers/graph.py:graph",
     "tailor": "./src/jobhunt/tailor/graph.py:graph",
+    "tracker": "./src/jobhunt/tracker/graph.py:graph",
     "loop_probe": "./src/jobhunt/playground/loop_probe.py:graph"
   },
   "env": ".env",

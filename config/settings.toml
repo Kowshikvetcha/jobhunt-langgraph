@@ -153,6 +153,22 @@ stale_started_minutes = 30    # a started attempt older than this never clicked
 # data/preferences.toml: token_path = 'C:/Users/you/AppData/Local/some-app/google_token.json'
 token_path = ""
 
+[tracker]
+# Replies about your applications, read from Gmail by `jobhunt track` (M8,
+# ADR-037/038). Rules first: only mail from an ATS / job site, or naming a
+# company you applied to, is read further (sender, subject and snippet decide;
+# the rest is never opened). Those bodies are trimmed and masked
+# (data/private_values.txt and every e-mail address) before an LLM sorts them;
+# code then matches each one to your application. Nothing but a short quote is stored.
+lookback_days = 30            # the first run reads this far back; later runs continue
+max_messages = 300            # per run, oldest first
+llm = true                    # false: job-related mail waits, unsorted
+role = "fast"
+batch_size = 6                # emails per LLM call
+max_concurrency = 4
+excerpt_chars = 1500
+# ats_domains / ignore_subjects: see core/settings.py for the defaults.
+
 [form_agent]
 # The form agent (M6c, ADR-033). Used only when a form on Lever, Ashby,
 # Workable, SmartRecruiters, Recruitee or Breezy shows no fields, or a required

@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M7**; update the numbers and the built-vs-planned table as
+repository as of **M8**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -35,7 +35,10 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > from the page by code, and one tightly boxed agent reads the few that code
 > can't. On Naukri, where the questions only appear after you click Apply, I
 > approve first, and the questions are answered only from what I approved or
-> confirmed; anything else stops before it's sent and comes back to me.
+> confirmed; anything else stops before it's sent and comes back to me. And a
+> tracker graph reads my Gmail: rules drop what isn't about an application,
+> an LLM sorts the rest a few emails per call, every answer is checked
+> against its own email, and code ties each reply to the right application.
 
 ### 2 minutes
 
@@ -114,6 +117,13 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > this sends nothing on the 14 drawers my old system had closed, and the code
 > re-checks it every time by reading the job page again. The question then
 > comes back to me, and the thread loops to a new approval.
+>
+> Finally a **tracker** graph reads my Gmail since its last run. Rules look at
+> sender, subject and snippet only; mail that isn't about an application is
+> never downloaded. The rest goes to a cheap model a few emails per call, as
+> masked excerpts, and each answer must quote its own email, which catches a
+> model mixing two emails up. Code, not the model, ties each mail to an
+> application, and a job's stage only moves forward.
 
 ---
 
@@ -205,7 +215,7 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **9 / 9** | Naukri drawers the old system closed before their last Save that still offer "Apply": closing sends nothing (the 3 it applied to show "Applied") |
 | **3 / 23 → 7 / 10** | Naukri postings qualified by rules when judged on card snippets, vs with full descriptions: so a new posting is saved only with its description |
 | **20 + 3** | real Naukri job pages read: Apply, or "Apply on company site" (handed to me, nothing clicked) |
-| **315 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
+| **332 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -658,6 +668,24 @@ apply again.
   plain edge out.
 </details>
 
+<details><summary><b>How do you classify a lot of emails with an LLM, cheaply and safely?</b></summary>
+
+Rules first: sender, subject and Gmail's snippet decide whether a mail is
+about an application at all, so most of the inbox is never downloaded, let
+alone sent to a model. The rest goes in batches of six per call, one `Send`
+per batch, a few batches in parallel. Batching saves tokens but has two
+failure modes single calls don't: an item left out, and cross-talk, one
+email's answer written on another. So every answer must name its email's id
+exactly once and quote that email word for word; anything that fails is
+asked again alone, and never used unchecked. The model only says what kind
+of mail it is and what company it names; code decides which application
+that is, and ambiguity goes to me.
+
+- **In the code:** `tracker/prompts.py: check`, `tracker/nodes.py: classify`, ADR-037.
+- **Likely follow-up:** "Why not the batch API?" It's half price but returns
+  in hours; this runs while I watch, and the screen already removes most of the volume.
+</details>
+
 <details><summary><b>Why isn't the browser page in graph state?</b></summary>
 
 A Playwright page is a live connection to a browser process: it can't be
@@ -1049,6 +1077,9 @@ that the map step has a side effect, which is why the write is idempotent.
   site" jobs: the company's link only appears after a click.
 - Naukri's drawer is tested against a fixture built from its real markup; the
   first live Apply waits for my approval of a specific job.
+- The tracker sends masked excerpts of application mail to the model:
+  addresses, numbers and my own details are masked, but a recruiter's name in
+  the text can still go. A local model would remove that.
 - A label read from a field's block can include a line of help text; the
   answers still match, and I see every label in the approval.
 - Skill years fall back to total experience when a skill is on my profile,
@@ -1074,7 +1105,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M7. Describe the rest as the design you're
+Say "built" only for M0–M8. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -1089,8 +1120,9 @@ implementing next.
 | M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built (first live submit after your go-ahead) |
 | M6c | Other ATS forms read from the page, the form agent (read-only), hand-off to you | built |
 | M7 | Naukri: search in my logged-in Chrome (idle timeout + heartbeats), approval before Apply, drawer answered only from approved answers, rules and the bank, new questions back to me | built (no live Apply yet) |
-| M8 | Gmail tracker: classify replies, match them to applications | next |
-| M9–M10 | Web console and daily run, LangSmith evaluations | planned |
+| M8 | Gmail tracker: rules screen, batched LLM sorting with checked answers, code matching, job progress | built (not run on my real inbox yet) |
+| M9 | Web console and the daily scheduled run | next |
+| M10 | LangSmith evaluations, polish | planned |
 
 ---
 

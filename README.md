@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 7 (Naukri).** Discover fetches every configured
+> **Status: Milestone 8 (Gmail tracker).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -32,8 +32,11 @@ documented next to the code that uses it.
 > handed to you (M6c). Naukri is searched in your logged-in Chrome and applied
 > to after your approval: its recruiter questions, shown only after Apply, are
 > answered only from what you approved or confirmed; any other question closes
-> the drawer before its Save (nothing is sent) and comes back to you (M7). See
-> the [roadmap](docs/learn/00-roadmap.md).
+> the drawer before its Save (nothing is sent) and comes back to you (M7). The
+> tracker reads your Gmail: rules ignore what is not about an application
+> (unread), an LLM sorts the rest in checked batches (masked excerpts), code
+> ties each mail to your application, and `jobhunt progress` shows where every
+> job stands (M8). See the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -90,6 +93,9 @@ uv run jobhunt apply <job id> --live     # a LIVE attempt (M6b); approve it with
 uv run jobhunt attempts                  # live submit attempts; `sent <#> confirmed|not_sent`
 uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
 uv run jobhunt discover --only site:naukri   # Naukri, in your automation Chrome ([naukri] enabled) (M7)
+uv run jobhunt track                     # replies about your applications, from Gmail (M8)
+uv run jobhunt mail list --unmatched     # mail it could not tie to a job; `mail link <mail> <job>`
+uv run jobhunt progress                  # where each job you applied to stands
 uv run jobhunt answers list              # your answer bank; --search "notice period"
 uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)
@@ -108,7 +114,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |
 | [03 Parallelism](docs/learn/03-parallelism.md) | `Send` fan-out, reducers, map-reduce, `max_concurrency`, input/output schemas |
-| [04 Reliability](docs/learn/04-reliability.md) | `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data, idempotent writes |
+| [04 Reliability](docs/learn/04-reliability.md) | `RetryPolicy`, `TimeoutPolicy`, node error handlers, errors as data, idempotent writes; idle timeouts and heartbeats for a long node (M7) |
 | [05 LLM nodes](docs/learn/05-llm-nodes.md) | rules-first funnel, structured output as facts, code verdicts, a judge, prompt iteration with an eval set |
 | [06 Models, judges, cost](docs/learn/06-models-judges-cost.md) | model roles, `CachePolicy` + `SqliteCache`, budget as an exception, retries vs SDK retries |
 | [07 Checkpoints and threads](docs/learn/07-checkpoints-threads.md) | `AsyncSqliteSaver`, thread per attempt, durability, crash recovery, time travel |
@@ -117,7 +123,9 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [10 Subgraphs](docs/learn/10-subgraphs.md) | a compiled graph as a node, input/output schemas, a pause inside a subgraph, one batched interrupt |
 | [11 Workflow patterns](docs/learn/11-workflow-patterns.md) | the five patterns, evaluator-optimizer with cited drafts and rules before the judge, a subgraph called from a node, reversible masking |
 | [12 Browser nodes](docs/learn/12-browser-nodes.md) | the browser as a dependency, side effects in their own node, launch vs CDP attach, fail-closed read-back, testing with `page.route` |
-| [13 Side effects](docs/learn/13-side-effects.md) | at most once: write-ahead attempts, a partial unique index, permission in context vs mode in state, a human for the unknown |
+| [13 Side effects](docs/learn/13-side-effects.md) | at most once: write-ahead attempts, a partial unique index, permission in context vs mode in state, a human for the unknown; a click that may itself apply (Naukri, M7) |
+| [14 Agents](docs/learn/14-agents.md) | `create_agent`, tools with `ToolRuntime`, `ToolStrategy`, middleware, prompt injection, an agent that only reads |
+| [15 Classification and streaming](docs/learn/15-classification-streaming.md) | rules before the model, several items per LLM call and checking the answers, `Send` over batches, stream modes, privacy for mail |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

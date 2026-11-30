@@ -14,7 +14,7 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | `tailor` (subgraph) | **called** from the application's `tailor` node (state mapped in and out; parent's checkpointer) | rules pick keywords, projects, stack line → `smart` rewrite with citations → code rules, then `judge` → loop ≤ `max_rounds` → failing items revert → Markdown/HTML/diff + PDF (headless Chrome) | ✅ M5 |
 | `answers` (subgraph) | in application (parent's checkpointer and store) | read the form → per question (`Send`): rules over `data/facts.toml` → answer bank (Store) → `fast` proposal + `judge` check → **one pause** for what is left → your answers saved to the bank | ✅ M4 |
 | `form_agent` | `create_agent` inside the `read_form` node, stateless (`checkpointer=False`) | reads a form code cannot: read-only tools (list fields, text near a field, reveal the form), answers with field keys and snippet ids only, every claim checked; never fills or submits | ✅ M6c |
-| `tracker` | one per run | Gmail → classify → match to job → outcomes | M8 |
+| `tracker` | none (one-shot run) | Gmail since the last run → rules screen (sender, subject, snippet; ignored mail never downloaded) → `classify` per batch (`Send`; one structured LLM call per batch; every answer checked, re-asked alone) → code matches mail to your application → job progress (forward only) | ✅ M8 |
 
 The daily runner is plain Python that invokes these graphs with their own
 thread ids. Per-job threads must be top-level, because an interrupt inside a
@@ -84,6 +84,9 @@ flowchart TB
 | `applications` | one row per application attempt (= thread): stage, what it waits for, outcome, your note, lease (ADR-019) | M3 |
 | `attempts` | one row per live submit try: started → submit_clicked → confirmed / submit_unconfirmed / not_sent; a hand-applied job is a confirmed row; a Naukri drawer closed before its Save is `withdrawn` (not_sent, with the page's evidence) (ADR-030, 034, 036) | M6b |
 | `otp_codes` | security codes already used (never reused) | M6b |
+| `mail` | one row per Gmail message the tracker saw: ignored / pending / classified / unclassified, category, company, role, a short quote, the job it is about (no bodies) (ADR-037/038) | M8 |
+| `mail_runs` | one row per tracker run, with where the next run starts | M8 |
+| `job_progress` | where each job you applied to stands, from its mail (forward only; a rejection ends it) | M8 |
 
 ## Where things live
 
@@ -98,6 +101,7 @@ flowchart TB
 | `src/jobhunt/triage/` | triage graph: `rules.py` (ported gates), `prompts.py`, `verdict.py`, `profile.py`, `evaluation.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store), `form.py` (answers → fill plan, packet view), `channels/greenhouse.py` (fill + read back, submit button, confirmation, codes), `channels/portal.py` (other ATS, M6c), `channels/naukri.py` (Apply and the question drawer, M7), `form_agent.py`, `submit.py` (the submit node, Naukri's drawer protocol, `check_sent`) |
 | `src/jobhunt/answers/` | answers subgraph: `facts.py` (`data/facts.toml` model), `questions.py` (reading forms), `resolvers.py` (rules, option fitting), `bank.py` (the Store), `prompts.py`, `state.py`, `nodes.py`, `graph.py` |
+| `src/jobhunt/tracker/` | tracker graph: `rules.py` (screen, company keys, match, stages), `prompts.py` (`MailBatch`, masked excerpts, the batch check), `state.py`, `nodes.py`, `graph.py`; its record in `core/mail_store.py` |
 | `src/jobhunt/tailor/` | tailor subgraph: `resume.py` (master résumé, ids, masked view), `select.py` (ported rules), `prompts.py` (`Draft` with citations, `FactCheck`), `checks.py` (rules, repair), `render.py` (HTML, PDF), `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
 | `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |

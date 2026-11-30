@@ -51,6 +51,10 @@ flowchart LR
   recruiter's questions appear only after Apply, so they are answered only from
   what you approved, your facts or your saved answers; any other question
   closes the drawer before its Save and comes back to you.
+- **tracker** (M8) reads your Gmail since its last run: rules ignore what is
+  not about an application (never downloaded), an LLM sorts the rest **several
+  emails per call**, every answer is checked against its own email, **code**
+  ties each mail to your application, and each job's stage moves on.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -456,7 +460,37 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
    (the same subgraph, a second node) → `fill_form` → `prepare` → `approve`.
    Anything unclear → `submit_unconfirmed` → `check_sent`.
 
-## 13. Cross-cutting pieces
+## 13. Tracker: from your inbox to where each job stands (M8)
+
+Command: `uv run jobhunt track` → `cli.track()` streams
+[tracker/graph.py](../src/jobhunt/tracker/graph.py) with
+`stream_mode=["updates", "custom"]` and `max_concurrency = [tracker] max_concurrency`.
+
+1. **`fetch_mail`** ([tracker/nodes.py](../src/jobhunt/tracker/nodes.py)):
+   `MailStore.cursor()` (the newest mail the last run read; else
+   `lookback_days`), `GmailReader.list_since()` (newest first, so reversed:
+   oldest first), skip known ids, cap `max_messages`, `GmailReader.meta()` for
+   each (sender, subject, snippet; no body), `MailStore.add()` (status `new`).
+2. **`screen`**: `rules.screen()` per new mail (ignored subjects, ATS senders,
+   a company you applied to, job words) → `ignored` or `pending`; then all
+   pending mail (this run's and earlier ones') cut into batches of `batch_size`.
+3. **`route_classify`**: one `Send("classify", {ids})` per batch.
+4. **`classify`** (one batch): `GmailReader.body()` for each, `prompts.excerpt()`
+   (masked: `masker_for()` over `data/private_values.txt`, every address,
+   phone numbers), one `with_structured_output(MailBatch)` call,
+   `prompts.check()`; failed answers asked again alone; `MailStore.classified()`
+   or `set_status("unclassified")`. `BudgetExceeded` → the rest stays pending;
+   a failed batch → `classify_failed` (pending, the run goes on).
+5. **`match`**: `MailStore.to_match()` (sorted, not tied to a job, not
+   recruiter mail) × `MailStore.candidates()` (your applications, sent ones
+   first) → `rules.match()` → `MailStore.matched()` + `advance()` (the stage
+   from `rules.STAGE`, forward only), or `unmatched()` with the reason.
+6. **`finish`**: the summary and `finish_run()` (where the next run starts).
+
+`jobhunt mail list` / `mail link <mail> <job>` / `progress` read and fix the
+same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
+
+## 14. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -469,11 +503,11 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
 | Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py), [core/pii.py](../src/jobhunt/core/pii.py) | the profile is minimised and masked before any LLM call; text an LLM rewrites uses numbered placeholders (`Masker`) restored locally; `data/facts.toml` never goes to an LLM |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
 | Live submits | [core/attempts.py](../src/jobhunt/core/attempts.py) | write-ahead attempt rows on a `synchronous=FULL` connection; SQLite refuses a second blocking attempt per job |
-| Gmail | [core/gmail.py](../src/jobhunt/core/gmail.py) | a health gate before submits; security codes anchored after "security code", company-checked |
+| Gmail | [core/gmail.py](../src/jobhunt/core/gmail.py) | a health gate before submits; security codes anchored after "security code", company-checked; the tracker's reads (metadata first, a body on request, one client per thread) |
 | The form agent | [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) | the one agent: read-only tools, structured answer of keys and snippet ids, every claim checked; only where code cannot read a form |
 | The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach (Naukri always attaches); snapshots on failure |
 
-## 14. How it is tested
+## 15. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -509,6 +543,10 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
   from the tool results it gets, so a test does not depend on snippet
   numbering; `behaviour=` makes it obey an injection, invent fields, call a
   missing tool or loop ([test_form_agent.py](../tests/test_form_agent.py)).
+- **The tracker:** a fake mailbox (counts body downloads) and `MailReaderModel`
+  (tests/fakes.py), a fake that sorts each email from its own text and can
+  leave one out, invent a quote or swap two answers
+  ([test_tracker.py](../tests/test_tracker.py)).
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
@@ -517,7 +555,7 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 15. Where to change things
+## 16. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -540,12 +578,15 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
 | see what a real form looks like to the reader | `portal.read_form()` on its URL (read-only) | add what you find to `tests/fixtures/portal_form.html` |
 | stop using the form agent | `[form_agent] enabled = false` in `data/preferences.toml` | such forms are handed to you |
 | record a job you applied to yourself | `jobhunt done <#> applied` (a hand-off) | `jobhunt attempts` |
+| read replies about your applications | `[gmail] token_path` in `data/preferences.toml` | `jobhunt track`, then `jobhunt progress` |
+| ignore more kinds of mail, or follow another ATS's mail | `[tracker] ignore_subjects` / `ats_domains` in `data/preferences.toml` | `jobhunt track --no-llm` and `jobhunt mail list --all` |
+| tie a mail to a job yourself | `jobhunt mail link <mail id> <job id>` | `jobhunt progress` |
 | search Naukri | `[naukri] enabled`, `keywords`, `cities` in `data/preferences.toml`; your automation Chrome logged in | `jobhunt doctor`, `jobhunt discover --only site:naukri` |
 | answer a Naukri question without being asked | `data/facts.toml` (e.g. `relocate_yes`, `[skills.years]`) or `jobhunt answers add "<question>" "<answer>"` | the next drawer uses it |
 | change how the drawer is read | `READ_JS`, `wait_next`, `write` in `apply/channels/naukri.py` | the same widget in `tests/fixtures/naukri_job.html` and a test in `test_naukri_flow.py` |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 16. Suggested reading order
+## 17. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -576,6 +617,10 @@ the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submi
 10. [discover/sources/naukri.py](../src/jobhunt/discover/sources/naukri.py),
    then [apply/channels/naukri.py](../src/jobhunt/apply/channels/naukri.py) and
    `_apply_on_naukri` in [apply/submit.py](../src/jobhunt/apply/submit.py).
-11. [core/context.py](../src/jobhunt/core/context.py) and
+11. [tracker/graph.py](../src/jobhunt/tracker/graph.py), then
+   [tracker/nodes.py](../src/jobhunt/tracker/nodes.py),
+   [tracker/prompts.py](../src/jobhunt/tracker/prompts.py) and
+   [tracker/rules.py](../src/jobhunt/tracker/rules.py).
+12. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-12. Any test file next to what you just read.
+13. Any test file next to what you just read.

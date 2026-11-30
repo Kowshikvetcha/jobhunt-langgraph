@@ -23,6 +23,7 @@ from jobhunt.core.db import open_domain_db
 from jobhunt.core.env import EnvReport, activate_project_env
 from jobhunt.core.gmail import GmailReader
 from jobhunt.core.jobs import JobsRepo
+from jobhunt.core.mail_store import MailStore
 from jobhunt.core.models import ModelRegistry, parse_models_config
 from jobhunt.core.settings import AppSettings, load_settings, project_root
 from jobhunt.core.triage_store import TriageStore
@@ -40,8 +41,10 @@ class Services:
     browser: BrowserProvider | None = None
     # Live submit attempts (M6b): own connection, synchronous=FULL.
     attempts: AttemptStore | None = None
-    # Gmail (security codes after a submit). None when no token is configured.
+    # Gmail (security codes after a submit; the tracker, M8). None without a token.
     gmail: GmailReader | None = None
+    # The tracker's record: mail seen, runs, where each job stands (M8).
+    mail: MailStore | None = None
     env: EnvReport | None = None
 
 
@@ -70,6 +73,7 @@ def build_services() -> Services:
         browser=BrowserProvider(settings.browser, settings.paths.browser_lock),
         attempts=AttemptStore(open_domain_db(settings.paths.domain_db)),
         gmail=GmailReader(settings.gmail.token_path) if settings.gmail.token_path else None,
+        mail=MailStore(open_domain_db(settings.paths.domain_db)),
         env=env,
     )
 

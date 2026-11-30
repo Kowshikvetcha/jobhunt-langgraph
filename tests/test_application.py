@@ -196,7 +196,7 @@ async def test_history_and_a_fork_rerun_side_effects(services):
         await driver.decide(services, graph, app["id"], "approve")
         hist = await driver.history(graph, app)
         assert hist[0]["next"] == [] and hist[-1]["source"] == "input"
-        assert all(h["graph_version"] == "application-v2" for h in hist)
+        assert all(h["graph_version"] == "application-v3" for h in hist)
         waiting = next(h for h in hist if h["waiting"] == ["approve"])
         then = await driver.state_at(graph, app, waiting["checkpoint_id"])
         assert "approval" not in then and then["packet_hash"]

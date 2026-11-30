@@ -3,7 +3,7 @@
 M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
 M2: triage, jobs --status, show, eval-triage.
 M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
-M4: answer, answers list/add/delete/import/reindex.
+M4: answer, answers list/add/delete/import/reindex.  M5: tailor.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ DIAGRAM_GRAPHS = {
     "triage": "jobhunt.triage.graph:graph",
     "application": "jobhunt.apply.graph:graph",
     "answers": "jobhunt.answers.graph:graph",
+    "tailor": "jobhunt.tailor.graph:graph",
 }
 # Graphs that contain subgraphs get a second, expanded diagram (xray).
 DIAGRAM_XRAY = {"application"}
@@ -578,6 +579,44 @@ def show(job_id: Annotated[str, typer.Argument(help="A job id from `jobhunt jobs
 
 
 # ---------------------------------------------------------------------------
+# M5: tailor one résumé (outside any application thread)
+# ---------------------------------------------------------------------------
+@app.command()
+def tailor(
+    job_id: Annotated[str, typer.Argument(help="A job id from `jobhunt jobs`.")],
+    no_llm: Annotated[
+        bool, typer.Option("--no-llm", help="Rules only: your bullets reordered, no LLM.")
+    ] = False,
+    no_pdf: Annotated[bool, typer.Option("--no-pdf", help="Markdown + HTML only.")] = False,
+) -> None:
+    """Tailor your résumé to one job and show what changed (no application, nothing sent)."""
+    from jobhunt.core.context import AppContext
+    from jobhunt.tailor.graph import graph
+
+    services = default_services()
+    if no_llm:
+        services.settings.tailor.llm = False
+    if no_pdf:
+        services.settings.tailor.pdf = False
+    rows = services.triage.jobs_with_text([job_id])
+    if not rows:
+        console.print(f"[red]No job {job_id}[/] (see `uv run jobhunt jobs`)")
+        raise typer.Exit(1)
+    job = {k: rows[0][k] for k in ("title", "company", "location", "url")}
+    console.print(f"[bold]{job['title']}[/] — {job['company']} ({job['location']})")
+    spent = services.budget.spent_today()
+    # LEARN: the same compiled subgraph the application thread calls, invoked on
+    # its own: no checkpointer, no thread — a one-shot run (Studio does the same).
+    out = asyncio.run(
+        graph.ainvoke({"job_id": job_id, "job": job}, context=AppContext(services=services))
+    )
+    _print_resume(out["tailored"])
+    cost = services.budget.spent_today() - spent
+    if cost:
+        console.print(f"[dim]LLM cost: ${cost:.4f}[/]")
+
+
+# ---------------------------------------------------------------------------
 # M3: application threads (pause for review/approval, resume from any process)
 # ---------------------------------------------------------------------------
 STAGE_STYLE = {"waiting": "yellow", "running": "cyan", "done": "green", "rejected": "dim",
@@ -618,6 +657,55 @@ def _print_app_line(a: dict) -> None:
         console.print(f"        [red]{a['last_error'][:160]}[/]", highlight=False)
 
 
+RESUME_STYLE = {"tailored": "green", "tailored_with_reverts": "yellow", "baseline": "cyan",
+                "missing": "red", "invalid": "red"}  # fmt: skip
+BULLET_MARK = {"rewritten": ("~", "green"), "kept": ("=", "dim"), "reverted": ("↩", "yellow")}
+
+
+def _print_resume(r: dict) -> None:
+    """The résumé part of an approval: where the file is and what changed."""
+    style = RESUME_STYLE.get(r.get("status", ""), "white")
+    console.print(f"\n[bold]résumé[/] [{style}]{r.get('status')}[/]"
+                  + (f" — {r['reason']}" if r.get("reason") else ""), highlight=False)  # fmt: skip
+    if r.get("status") in (None, "missing", "invalid", "not_built"):
+        return
+    pages = f", {r['pages']} page(s)" if r.get("pages") else ""
+    console.print(f"  file: {r['file']}{pages} · sha256 {r['sha256'][:12]}", highlight=False)
+    if r.get("pdf_error"):
+        console.print(f"  [red]PDF not written: {r['pdf_error']}[/]", highlight=False)
+    rounds = "; ".join(f"round {c['round']}: {c['by']} found {c['problems']}"
+                       for c in r.get("checks", []))  # fmt: skip
+    if rounds:
+        console.print(f"  checks: {rounds}", highlight=False)
+    cov = r["coverage"]
+    console.print(f"  job keywords covered: {cov['before']} → {cov['after']}"
+                  + (f" (missing: {', '.join(cov['missing'][:6])})" if cov["missing"] else ""),
+                  highlight=False)  # fmt: skip
+    if r.get("stack_line"):
+        console.print(f"  {r['stack_line'].replace('**', '')}", highlight=False)
+    if r.get("projects"):
+        console.print(f"  projects added: {', '.join(r['projects'])}", highlight=False)
+    if r.get("notes"):
+        console.print(f"  [dim]writer's note: {r['notes']}[/]", highlight=False)
+    ch = r["changes"]
+    if ch["summary"]["after"] != ch["summary"]["before"]:
+        console.print("  [bold]summary[/]", highlight=False)
+        console.print(f"    [red]- {ch['summary']['before']}[/]", highlight=False)
+        console.print(f"    [green]+ {ch['summary']['after']}[/]", highlight=False)
+    for role in ch["roles"]:
+        console.print(f"  [bold]{role['role']}[/]", highlight=False)
+        for b in role["bullets"]:
+            mark, colour = BULLET_MARK.get(b["status"], ("?", "white"))
+            console.print(f"    [{colour}]{mark} {b['text']}[/]", highlight=False)
+            if b["status"] == "rewritten":
+                for src in b["from"]:
+                    console.print(f"        [dim]from: {src}[/]", highlight=False)
+        for d in role["dropped"]:
+            console.print(f"    [red]- dropped: {d}[/]", highlight=False)
+    console.print(f"  [dim]~ rewritten (checked)  = your wording  ↩ reverted to your wording · "
+                  f"full diff: {r['diff']}[/]", highlight=False)  # fmt: skip
+
+
 def _print_payload(app: dict, payload: dict) -> None:
     kind = payload.get("kind")
     console.print(f"[bold]#{app['id']}[/] {app['thread_id']} — waiting for your [yellow]{kind}[/]")
@@ -652,8 +740,7 @@ def _print_payload(app: dict, payload: dict) -> None:
     if t["gaps"]:
         console.print(f"gaps: {'; '.join(t['gaps'])}", highlight=False)
     console.print(f"channel: {p['channel']} · mode: [bold]{p['mode']}[/]")
-    console.print(f"résumé: {p['resume'].get('resume', p['resume']['status'])} "
-                  f"({p['resume']['status']}, {p['resume'].get('milestone', '')})")  # fmt: skip
+    _print_resume(p["resume"])
     a = p["answers"]
     console.print(f"answers ({a.get('source', '')}):")
     table = Table("question", "answer", "from", show_lines=False)

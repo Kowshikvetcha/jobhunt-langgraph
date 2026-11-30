@@ -88,3 +88,38 @@ def mask(text: str, patterns: list[re.Pattern[str]], token: str = "<private>") -
     for pat in patterns:
         text = pat.sub(token, text)
     return EMAIL_RE.sub("<email>", text)
+
+
+PLACEHOLDER_RE = re.compile(r"\[private-\d+\]")
+
+
+class Masker:
+    """Reversible masking for text an LLM rewrites (M5 tailoring).
+
+    Each distinct private value becomes a numbered placeholder ("[private-1]")
+    before the text leaves the machine; `unmask` puts the values back into the
+    model's output. One Masker is used for every piece of one résumé, so the
+    same value always gets the same placeholder, and a check can tell whether
+    a rewritten line uses a placeholder its source line did not have.
+    """
+
+    def __init__(self, patterns: list[re.Pattern[str]]) -> None:
+        self._patterns = [*patterns, EMAIL_RE]
+        self._by_value: dict[str, str] = {}
+        self.values: dict[str, str] = {}  # placeholder -> original text
+
+    def _placeholder(self, match: re.Match[str]) -> str:
+        key = match.group(0).lower()
+        if key not in self._by_value:
+            ph = f"[private-{len(self._by_value) + 1}]"
+            self._by_value[key] = ph
+            self.values[ph] = match.group(0)
+        return self._by_value[key]
+
+    def mask(self, text: str) -> str:
+        for pat in self._patterns:
+            text = pat.sub(self._placeholder, text)
+        return text
+
+    def unmask(self, text: str) -> str:
+        return PLACEHOLDER_RE.sub(lambda m: self.values.get(m.group(0), m.group(0)), text)

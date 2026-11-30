@@ -26,6 +26,7 @@ from langgraph.types import interrupt
 from jobhunt.apply.state import ApplicationState, Decision
 from jobhunt.core.context import AppContext, get_services
 from jobhunt.core.jobs import utc_now
+from jobhunt.tailor.graph import graph as tailor_graph
 
 # ATS whose application forms the project will fill (M6). Others: handed to you.
 SUPPORTED_CHANNELS = {"greenhouse", "lever", "ashby", "workable", "smartrecruiters",
@@ -118,17 +119,20 @@ def route_after_review(state: ApplicationState) -> list[str] | Literal["record"]
 
 
 # --------------------------------------------------------------------------
-# tailor: runs in parallel with the answers subgraph (M5 fills it in)
+# tailor: calls the tailor SUBGRAPH; runs in parallel with the answers subgraph
 # --------------------------------------------------------------------------
 async def tailor(state: ApplicationState) -> dict:
-    return {
-        "tailored": {
-            "status": "not_built",
-            "milestone": "M5",
-            "resume": "your current résumé, unchanged",
-        },  # fmt: skip
-        "events": [f"{utc_now()} tailor: not built yet (M5)"],
-    }
+    # LEARN: a subgraph CALLED from a node, with explicit STATE MAPPING. The
+    # tailor graph has its own schema (drafts, findings, a round counter) and
+    # shares no keys with this one, so this node translates both ways:
+    #   parent -> child: job_id, job
+    #   child -> parent: tailored (+ an `events` line the child knows nothing of)
+    # The run's context (services) and checkpointer reach the child on their
+    # own; its steps are saved in this thread under "tailor:<task id>" (chapter 11).
+    out = await tailor_graph.ainvoke({"job_id": state["job_id"], "job": state["job"]})
+    t = out["tailored"]
+    detail = t.get("reason") or f"{t.get('rounds', 0)} round(s), {t.get('file', '')}"
+    return {"tailored": t, "events": [f"{utc_now()} tailor: {t['status']} ({detail})"]}
 
 
 # The "answers" node is the answers SUBGRAPH (jobhunt/answers/graph.py), added

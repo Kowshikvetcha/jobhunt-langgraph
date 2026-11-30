@@ -75,12 +75,17 @@ def init_project(root: Path) -> InitReport:
         report.created.append(rel(profile))
 
     # data/facts.toml: confirmed facts that answer form questions (M4).
-    facts = root / "data" / "facts.toml"
-    facts_example = root / "samples" / "facts.example.toml"
-    if facts.exists():
-        report.kept.append(rel(facts))
-    elif facts_example.exists():
-        shutil.copyfile(facts_example, facts)
-        report.created.append(rel(facts))
+    # data/resume_source.md + data/projects.json: what the tailor works from (M5).
+    for name, example_name in (
+        ("facts.toml", "facts.example.toml"),
+        ("resume_source.md", "resume.example.md"),
+        ("projects.json", "projects.example.json"),
+    ):
+        target, example_file = root / "data" / name, root / "samples" / example_name
+        if target.exists():
+            report.kept.append(rel(target))
+        elif example_file.exists():
+            shutil.copyfile(example_file, target)
+            report.created.append(rel(target))
 
     return report

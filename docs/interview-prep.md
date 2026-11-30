@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M4**; update the numbers and the built-vs-planned table as
+repository as of **M5**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -25,7 +25,9 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > and evidence, code computes the verdict, and a second model judges only the
 > borderline cases. A full run costs about 25 cents, and re-runs come from a cache.
 > Each application then answers the job's form from my facts and a bank of my
-> past answers, and asks me only what's left, in one pause.
+> past answers, and asks me only what's left, in one pause. In parallel it
+> tailors my résumé: a model rewrites, and code rules plus a judge check every
+> claim against my master résumé before anything reaches the PDF.
 
 ### 2 minutes
 
@@ -56,7 +58,16 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > answers in LangGraph's Store searched by meaning, then an LLM proposal that a
 > judge must confirm. Legal, salary and diversity questions never go to an LLM.
 > Whatever is left is asked in a single pause. On a real 26-question form it
-> answered 19 and asked 7. Tailoring the résumé, filling and submitting come next.
+> answered 19 and asked 7.
+>
+> In parallel, a **tailor** subgraph rewrites my résumé for the job as an
+> evaluator-optimizer loop. The writer must cite which of my original bullets
+> each new bullet states. Code checks the citations first — no new numbers, no
+> tool the cited bullet doesn't mention, no borrowing between employers — and
+> only then does a judge model look for inflated ownership or scope. Findings go
+> back for one more round; whatever still fails goes back to my own wording, so
+> nothing unchecked ever reaches the résumé. A real run took one round and cost
+> under two cents. Filling and submitting the form come next.
 
 ---
 
@@ -82,7 +93,7 @@ flowchart LR
         J --> FT[finish]
     end
     subgraph AP["application graph (one thread per attempt)"]
-        L[load_job] --> TA[tailor] & AN["answers subgraph: facts, Store, LLM + judge, one pause"]
+        L[load_job] --> TA["tailor subgraph (called): rewrite → rules → judge → loop ≤ 2 → PDF"] & AN["answers subgraph: facts, Store, LLM + judge, one pause"]
         TA --> PR[prepare]
         AN --> PR
         PR --> APP{{"approve (pause)"}}
@@ -136,7 +147,8 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **26 → 19 + 7** | a real application form: questions answered from facts and rules, and asked in one pause (none guessed) |
 | **0.85** | similarity needed to reuse a saved answer for a reworded question; real paraphrases scored 0.68–0.79, identical wording 0.95–1.00 |
 | **0.488 → 0.913** | the score for a reworded question in the bank's test, before and after fixing one silently ignored setting (story 4) |
-| **181 + 5** | offline tests + live tests against the real models |
+| **1 round · $0.0146** | tailoring a real résumé: one rewrite, rules passed, the judge supported every item; one-page PDF |
+| **216 + 5** | offline tests + live tests against the real models |
 
 ### The triage funnel
 
@@ -487,6 +499,37 @@ partial answers and repeated resumes.
   parent's thread, checkpointer and store for free.
 </details>
 
+<details><summary><b>When do you add a subgraph as a node, and when do you call it from a node?</b></summary>
+
+Add it as a node when it works on the parent's own keys: the answers subgraph
+reads `job_id`, `job`, `channel` and writes `answers`, declared with
+input/output schemas, and it pauses inside. Call it from a node when the
+schemas differ: the tailor graph's state is drafts, findings and a round
+counter, so the application's `tailor` node invokes it and maps state in and
+out, adding its own `events` line. What carries over without passing it: the
+run's context, the checkpointer (the child's steps land in the parent's thread
+under `tailor:<task id>`) and tracing. I checked that with a spike before
+relying on it, including the expensive part: when the parallel answers branch
+pauses and the thread resumes, the finished tailor call is not re-run.
+
+- **In the code:** `tailor` in `apply/nodes.py`, `scripts/spikes/subgraph_in_node.py`, ADR-023 vs ADR-026.
+- **Likely follow-up:** "Can a called subgraph pause?" Yes, but on resume the
+  calling node restarts from its first line, so the mapping code must stay
+  free of side effects.
+</details>
+
+<details><summary><b>How do you bound a loop in a graph?</b></summary>
+
+A counter in state and a routing function that reads it:
+`"rewrite" if state["round"] < state["max_rounds"] else "compose"`. The limit
+is copied into state when the run starts, so a config change can't stretch a
+run in progress. `recursion_limit` is the backstop, not the plan. And the loop
+needs a defined ending for "never converged": here, failing items revert to
+the original text.
+
+- **In the code:** `route_after_check` in `tailor/nodes.py`.
+</details>
+
 ### LLM engineering
 
 <details><summary><b>Why not just ask the LLM for a fit score?</b></summary>
@@ -600,6 +643,36 @@ Then the answer must fit the form's options strictly: never a substring, so
   each answer goes to the Store, so the same question isn't asked twice.
 </details>
 
+<details><summary><b>How do you stop an LLM from inventing things on a résumé?</b></summary>
+
+Make every claim checkable, check it cheaply first, and never ship what fails.
+The writer returns structured output where each bullet cites the ids of my
+original bullets it states. Code then checks what it can be certain about:
+every role kept, citations from the same role, no number the cited bullets
+lack, no technology they don't mention (a skill listed under Skills is not
+evidence for a job's bullet), no job keyword my résumé never uses. Only a draft
+that passes reaches the judge, which looks for what code can't see: "led" for
+"helped", "company-wide", merged claims. Findings go back with the draft for a
+second round; anything still failing reverts to my own wording.
+
+- **In the code:** `tailor/checks.py`, `tailor/prompts.py`, ADR-024.
+- **Likely follow-up:** "Isn't that too strict?" Sometimes: "Spark" for
+  "PySpark" is flagged. The writer is told and uses my word. A rejected
+  synonym costs nothing; an invented skill costs the interview.
+</details>
+
+<details><summary><b>Why code rules before the judge, instead of just a judge?</b></summary>
+
+Cost and certainty. A rule is free, instant and never wrong about what it
+checks; a number either appears in the cited bullet or it doesn't. The judge
+costs money and can be fooled, so it gets only the semantic questions, and
+only on drafts that already pass. Citations make the judge's job small too:
+it compares each bullet with one or two lines, not with the whole résumé.
+And it's fail-closed: an item it skips counts as failing.
+
+- **In the code:** `check` in `tailor/nodes.py`.
+</details>
+
 ### Reliability, performance and cost
 
 <details><summary><b>Why must the writes be idempotent?</b></summary>
@@ -676,6 +749,18 @@ Both are fixed with tests.
 - **In the code:** `scripts/pii_guard.py`, `core/pii.py`, `core/tracing.py`, `triage/profile.py`; ADR-006, 007, 016.
 </details>
 
+<details><summary><b>How do you let an LLM rewrite text that contains private values?</b></summary>
+
+Reversible masking. Each private value (an employer, say) becomes a numbered
+placeholder, `[private-1]`, before the text is sent, and is restored in the
+model's output when the file is written. The résumé header (name, contacts) is
+never sent at all. Graph state and checkpoints only ever hold the masked text.
+Numbered placeholders also let a rule catch a bullet that moved an employer's
+name into another role.
+
+- **In the code:** `Masker` in `core/pii.py`, `master_view` in `tailor/resume.py`, ADR-027.
+</details>
+
 ### Trade-offs
 
 <details><summary><b>Why SQLite and not Postgres?</b></summary>
@@ -735,7 +820,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M4. Describe the rest as the design you're
+Say "built" only for M0–M5. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -745,8 +830,8 @@ implementing next.
 | M2 | Triage graph: rules, LLM fit, judge, cache, eval set | built |
 | M3 | Application thread per job: checkpointer, `interrupt()` for review and approval, CLI resume, history | built |
 | M4 | Screening answers: subgraph, facts rules, answer bank in the Store, LLM + judge, one batched pause | built |
-| M5 | Résumé tailoring with a fact-check loop | next |
-| M6–M7 | Filling and submitting forms after approval (browser), a form agent, Naukri | planned |
+| M5 | Résumé tailoring: rules, LLM rewrite with citations, code checks + judge, bounded loop with revert, PDF | built |
+| M6–M7 | Filling and submitting forms after approval (browser), a form agent, Naukri | next (M6a) |
 | M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
 
 ---
@@ -759,6 +844,7 @@ implementing next.
 - `uv run jobhunt show <id>` on one qualified and one skipped job
 - `uv run jobhunt apply --top 1`, then `review`, `answer`, `approve` and `history` on it
 - `uv run jobhunt answers list --search "notice period"` and explain the scores
+- `uv run jobhunt tailor <id>` and explain one rewritten and one kept bullet
 - `uv run langgraph dev` and watch a graph in Studio
 - `uv run pytest`, and know what two of the graph tests prove
 
@@ -766,8 +852,8 @@ implementing next.
 
 - [walkthrough.md](walkthrough.md): one job's journey through the code
 - `src/jobhunt/playground/jd_summary.py`: the whole Graph API in 150 lines
-- `discover/graph.py`, `triage/graph.py`, `apply/graph.py`, `answers/graph.py`
-- ADR-012, 014, 015, 020, 021 and 022: the decisions you'll be asked about most
+- `discover/graph.py`, `triage/graph.py`, `apply/graph.py`, `answers/graph.py`, `tailor/graph.py`
+- ADR-012, 014, 015, 020, 021, 022 and 024: the decisions you'll be asked about most
 
 **Rehearse a live change**
 

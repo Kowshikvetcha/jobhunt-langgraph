@@ -16,7 +16,13 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Structured output** | `model.with_structured_output(Schema)`: the model returns a validated object. |
 | **Role** (this repo) | A named model slot (`fast`, `smart`, `judge`, `embeddings`) mapped to a `provider:model` string in config. |
 | **LLM-as-judge** | A model that evaluates another model's output and returns a verdict (and feedback). |
-| **Evaluator–optimizer** | Workflow pattern: generate → evaluate → revise in a bounded loop. (M0 toy, M5 for real) |
+| **Evaluator–optimizer** | Workflow pattern: one LLM generates, an evaluator grades, findings go back for a revision, in a bounded loop. (M0 toy; M5 `tailor`, with code rules before the judge) |
+| **Workflow patterns** | The docs' five fixed-path patterns: prompt chaining, routing, parallelization, orchestrator–worker, evaluator–optimizer. An agent is the alternative where the model picks the next step. (M5, chapter 11) |
+| **Citations** (this repo) | Ids of the master-résumé bullets a rewritten bullet states (`sources: ["r1.b2"]`), returned in structured output so code and the judge can check each claim against one or two lines. (M5) |
+| **Fail closed** | When a check cannot confirm something, treat it as failing: a judge's missing verdict fails the item; a failing item reverts to your wording. (M5) |
+| **State mapping** | Calling a subgraph from inside a node and translating parent state to its input and its output back, when the two graphs share no keys. (M5) |
+| **Content-addressed** | Named by a hash of the content: a résumé's folder is its Markdown's SHA-256 prefix, so writing it again rewrites the same files. (M5) |
+| **Reversible masking** (this repo) | Private values replaced by numbered placeholders (`[private-1]`) before an LLM call and restored in its output (`core.pii.Masker`). (M5) |
 | **Streaming / `stream_mode`** | Getting results while the graph runs: `updates` (per-node changes), `values` (full state), `messages` (LLM tokens), `custom`. |
 | **Agent Server / `langgraph dev`** | The server that hosts graphs listed in `langgraph.json`; Studio talks to it. |
 | **Studio** | Visual debugger for graphs served by an Agent Server. |
@@ -46,7 +52,7 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Namespace** (Store) | A tuple of strings grouping Store items, like a folder: `("answers", <embedding model>)`. Labels may not contain `.`. (M4) |
 | **Embedding index** | The Store's config for search by meaning: `dims`, `embed` (an `Embeddings` model) and the fields to embed (`text_fields` for the SQLite store). `asearch(ns, query=...)` returns items with a similarity score. (M4) |
 | **Long-term vs short-term memory** | Short-term: a thread's own state, saved by the checkpointer. Long-term: the Store, shared by every thread. (M4) |
-| **Subgraph** | A compiled graph used as a node of another graph. Compiled without a checkpointer, it is saved in the parent's thread; its input/output schemas decide which keys cross over; an interrupt inside it pauses the parent. (M4, M5) |
+| **Subgraph** | A compiled graph used as a node of another graph. Compiled without a checkpointer, it is saved in the parent's thread; its input/output schemas decide which keys cross over; an interrupt inside it pauses the parent. It can also be CALLED from inside a node (M5: tailor), with explicit state mapping. (M4, M5) |
 | **xray** | `get_graph(xray=1)`: draw a graph with its subgraphs' own nodes inside them. (M4) |
 | **Batched interrupt** (this repo) | Collect every open question first (fan-in), then pause once with all of them, instead of pausing in each parallel task. (M4) |
 | **Facts file** (this repo) | `data/facts.toml`: confirmed answers about you (identity, work, authorization, salary, self-identification, skill years) that rules answer from; never sent to an LLM. (M4) |

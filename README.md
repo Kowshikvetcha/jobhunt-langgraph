@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 4 (answer bank).** Discover fetches every configured
+> **Status: Milestone 5 (résumé tailoring).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -16,8 +16,11 @@ documented next to the code that uses it.
 > and resumes from any later command. It reads the posting's form and answers
 > each question from your facts, your past answers (LangGraph's Store, searched
 > by meaning) or a judge-checked LLM proposal, and asks you the rest in one
-> pause (on a real 26-question form: 19 answered, 7 asked). Still a dry run:
-> tailoring, filling and submitting come in M5–M6. See the
+> pause (on a real 26-question form: 19 answered, 7 asked). In parallel it
+> tailors your résumé: an LLM rewrites, code rules and a judge check every
+> claim against your master résumé, and anything still unsupported goes back
+> to your own wording (one round, $0.015, a one-page PDF on a real posting).
+> Still a dry run: filling and submitting come in M6. See the
 > [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
@@ -31,7 +34,7 @@ graph pauses with `interrupt()` and asks you.
 flowchart LR
     D[discover<br/>fan-out over boards] --> T[triage<br/>rules + LLM fit + judge]
     T --> A1[application thread<br/>one per job]
-    A1 --> TL[tailor<br/>rewrite + judge fact-check]
+    A1 --> TL[tailor<br/>rewrite, rules + judge check, PDF]
     A1 --> AN[answers<br/>answer bank + ask you]
     TL --> P[prepare<br/>dry-run fill]
     AN --> P
@@ -53,7 +56,8 @@ uv run jobhunt init                      # creates data/, state/, .env and the d
 #   then: put OPENAI_API_KEY in .env, list your private values in data/private_values.txt,
 #   the job boards you follow in data/boards.json, your experience in data/profile.md,
 #   your gate settings in data/preferences.toml ([triage.gates], see config/settings.toml)
-#   and your confirmed answers in data/facts.toml (see samples/facts.example.toml)
+#   your confirmed answers in data/facts.toml (see samples/facts.example.toml)
+#   and your master résumé in data/resume_source.md (see samples/resume.example.md)
 uv run pre-commit install                # blocks personal data from commits
 uv run jobhunt doctor                    # checks Python, .env, models, storage, boards, privacy
 uv run jobhunt hello                     # runs the first learning graph
@@ -64,6 +68,7 @@ uv run jobhunt triage                    # rules, then LLM fit, then a judge (M2
 uv run jobhunt jobs --status qualified   # best fit first
 uv run jobhunt show <job id>             # why: requirements, evidence, judge
 uv run jobhunt eval-triage               # labelled sample set (~$0.01)
+uv run jobhunt tailor <job id>           # a résumé for one job: every change + cost (M5)
 uv run jobhunt apply --top 3             # one thread per job, each pauses for you (M3)
 uv run jobhunt pending                   # what waits for your decision
 uv run jobhunt review 1                  # the questions or packet behind application #1
@@ -94,6 +99,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [08 Interrupts](docs/learn/08-interrupts.md) | `interrupt()` + `response_schema`, `Command(resume=)`, resuming from another process, leases |
 | [09 The Store](docs/learn/09-store-memory.md) | long-term memory across threads, namespaces, an embedding index, why a similarity score is not enough |
 | [10 Subgraphs](docs/learn/10-subgraphs.md) | a compiled graph as a node, input/output schemas, a pause inside a subgraph, one batched interrupt |
+| [11 Workflow patterns](docs/learn/11-workflow-patterns.md) | the five patterns, evaluator-optimizer with cited drafts and rules before the judge, a subgraph called from a node, reversible masking |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 
@@ -112,7 +118,9 @@ calls when reached ([ADR-008](docs/decisions/ADR-008-llm-budget.md)).
 This repo is public; the person using it is not. Personal data lives only in
 gitignored `data/`, `state/` and `.env`. A pre-commit hook rejects commits that
 contain any value from `data/private_values.txt`, and LangSmith traces pass
-through an anonymizer built from the same list
+through an anonymizer built from the same list. Text an LLM rewrites (your
+résumé) is sent with numbered placeholders and restored locally
+([ADR-027](docs/decisions/ADR-027-reversible-masking.md))
 ([ADR-006](docs/decisions/ADR-006-personal-data.md), [ADR-007](docs/decisions/ADR-007-tracing.md)).
 
 ## License

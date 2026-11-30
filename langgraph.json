@@ -7,6 +7,7 @@
     "triage": "./src/jobhunt/triage/graph.py:graph",
     "application": "./src/jobhunt/apply/graph.py:graph",
     "answers": "./src/jobhunt/answers/graph.py:graph",
+    "tailor": "./src/jobhunt/tailor/graph.py:graph",
     "loop_probe": "./src/jobhunt/playground/loop_probe.py:graph"
   },
   "env": ".env",

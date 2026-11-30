@@ -29,7 +29,17 @@ def test_init_creates_folders_and_starter_files(tmp_path: Path):
         "data/boards.json",
         "data/profile.md",
         "data/facts.toml",
+        "data/resume_source.md",
+        "data/projects.json",
     }
+    # the résumé template has the shape the tailor needs; the projects file loads
+    from jobhunt.core.pii import Masker
+    from jobhunt.tailor.resume import master_view
+    from jobhunt.tailor.select import load_projects
+
+    view = master_view((root / "data" / "resume_source.md").read_text(encoding="utf-8"), Masker([]))
+    assert len(view["roles"]) == 2 and view["summary"]["text"]
+    assert len(load_projects(root / "data" / "projects.json")["projects"]) == 2
     # the facts template parses into the Facts model
     from jobhunt.answers.facts import load_facts
 

@@ -29,3 +29,7 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [021](ADR-021-answer-bank-store.md) | **Answer bank in the Store**, searched by meaning behind a compatibility guard; exact only for sensitive questions | M4 |
 | [022](ADR-022-facts-and-sensitive-answers.md) | **Facts file first**; legal, salary and self-identification never answered by an LLM; strict option fitting | M4 |
 | [023](ADR-023-answers-subgraph.md) | **Answers as a subgraph** of the application thread; one batched pause after the fan-in | M4 |
+| [024](ADR-024-tailor-evaluator-optimizer.md) | **Tailoring as evaluator-optimizer**: cited drafts, rules then judge, bounded loop, failing items revert to your wording | M5 |
+| [025](ADR-025-pdf-and-artifacts.md) | **PDFs from a separate headless Chrome** (Playwright); content-addressed artifacts; the file's hash in the approval | M5 |
+| [026](ADR-026-subgraph-called-from-node.md) | **Tailor subgraph called from a node** with explicit state mapping | M5 |
+| [027](ADR-027-reversible-masking.md) | **Reversible masking** (numbered placeholders) for text an LLM rewrites; résumé header never sent | M5 |

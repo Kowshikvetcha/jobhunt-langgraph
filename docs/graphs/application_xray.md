@@ -10,7 +10,6 @@ graph TD;
 	__start__([<p>__start__</p>]):::first
 	load_job(load_job)
 	review(review)
-	tailor(tailor)
 	prepare(prepare)
 	approve(approve)
 	submit(submit)
@@ -22,15 +21,32 @@ graph TD;
 	approve -.-> submit;
 	load_job -.-> answers__collect_questions;
 	load_job -.-> review;
-	load_job -.-> tailor;
+	load_job -.-> tailor__load_master;
 	prepare -.-> approve;
 	prepare -.-> record;
 	review -.-> answers__collect_questions;
 	review -.-> record;
-	review -.-> tailor;
+	review -.-> tailor__load_master;
 	submit --> record;
-	tailor --> prepare;
+	tailor____end__ --> prepare;
 	record --> __end__;
+	subgraph tailor
+	tailor__load_master(load_master)
+	tailor__rewrite(rewrite)
+	tailor__check(check)
+	tailor__compose(compose)
+	tailor__render(render)
+	tailor____end__(<p>__end__</p>)
+	tailor__check -.-> tailor__compose;
+	tailor__check -.-> tailor__rewrite;
+	tailor__compose --> tailor__render;
+	tailor__load_master -.-> tailor____end__;
+	tailor__load_master -.-> tailor__compose;
+	tailor__load_master -.-> tailor__rewrite;
+	tailor__rewrite -.-> tailor__check;
+	tailor__rewrite -.-> tailor__compose;
+	tailor__render --> tailor____end__;
+	end
 	subgraph answers
 	answers__collect_questions(collect_questions)
 	answers__resolve(resolve)

@@ -32,6 +32,10 @@ flowchart LR
 - **answers** (M4), a subgraph inside each application, answers the posting's
   form from **your facts**, **your past answers** (LangGraph's Store) or a
   **judge-checked LLM proposal**, and asks you the rest **in one pause**.
+- **tailor** (M5), a subgraph the application **calls** in parallel with
+  answers, rewrites your résumé for the job: an LLM writes with **citations**,
+  **code rules then a judge** check every claim, findings go back for one more
+  round, and whatever still fails goes **back to your wording**. Then a PDF.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -227,7 +231,51 @@ application with the checkpointer **and** the Store (`open_store()`:
    `prepare` puts a summary of every item into the approval packet (and so into
    its hash); `route_after_prepare` sends an abandoned attempt to `record`.
 
-## 8. Cross-cutting pieces
+## 8. Tailor: from your master résumé to a checked PDF (M5)
+
+`tailor` is a **subgraph called from a node**: the application's `tailor` node
+([apply/nodes.py](../src/jobhunt/apply/nodes.py)) runs
+`tailor_graph.ainvoke({"job_id", "job"})` and maps the result back into
+`{"tailored": ..., "events": [...]}`. The two graphs share no keys; the run's
+context and checkpointer reach the child on their own. `uv run jobhunt tailor
+<job id>` runs the same compiled graph alone, with no thread.
+
+1. **`load_master`** ([tailor/nodes.py](../src/jobhunt/tailor/nodes.py)) reads
+   `data/resume_source.md` (`load_master_text`) and builds the **masked view**
+   (`master_view` in [tailor/resume.py](../src/jobhunt/tailor/resume.py)):
+   ids `s1`, `r1`, `r1.b1`..., private values as `[private-N]` (`core.pii.Masker`),
+   the header left out. Then the rules from
+   [tailor/select.py](../src/jobhunt/tailor/select.py): `top_keywords` from
+   the stored JD, `select_projects` (specific tag, max 2), `stack_line`,
+   `coverage` before. No LLM wanted or possible → `compose` with the baseline;
+   no master résumé → `END` with status `missing`.
+2. **`rewrite`** (role `smart`) sends `rewrite_messages()`
+   ([tailor/prompts.py](../src/jobhunt/tailor/prompts.py)): the trimmed JD,
+   the keywords, the masked master; from round 2, its previous draft and the
+   findings. Structured output `Draft`: every bullet with `sources`.
+   `_draft_from()` gives each bullet an id (`r1.d1`...).
+3. **`check`** runs `check_draft()` ([tailor/checks.py](../src/jobhunt/tailor/checks.py)):
+   structure, same-role citations, numbers, tech terms in the cited bullets,
+   job keywords present in the résumé, placeholders, length. Only if that
+   finds nothing does the `judge` see `check_messages()` (each item with its
+   cited lines) and return `FactCheck`; a missing verdict is a failure.
+4. **`route_after_check`**: no findings → `compose`; findings and
+   `round < max_rounds` → `rewrite`; otherwise `compose`.
+5. **`compose`** (no I/O): the draft with `repair()` applied — failing items
+   back to the bullets they cited, roles topped up to their minimum — or
+   `baseline_final()` if there is no draft. Status `tailored`,
+   `tailored_with_reverts` or `baseline`.
+6. **`render`** rebuilds the Masker from the file (same order, same
+   placeholders), unmasks, writes `First_Last_Company.{md,html,diff}` into
+   `state/artifacts/resumes/<job>/<hash>/`, prints the PDF with headless
+   Chrome (`render_pdf` in [tailor/render.py](../src/jobhunt/tailor/render.py),
+   compact layout only if it saves a page), and returns `tailored`: status,
+   file, SHA-256, pages, checks per round, coverage before → after, and every
+   bullet with the lines it came from. `prepare` puts it in the packet, so the
+   approval covers that exact file; `jobhunt review <#>` shows the changes
+   (`_print_resume` in [cli.py](../src/jobhunt/cli.py)).
+
+## 9. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -237,10 +285,10 @@ application with the checkpointer **and** the Store (`open_store()`:
 | Budget | [core/budget.py](../src/jobhunt/core/budget.py) | counts tokens with a LangChain callback, prices them per role, hard stop per day |
 | Privacy in git | [scripts/pii_guard.py](../scripts/pii_guard.py) | pre-commit: blocks `data/`, `state/`, `.env`, private values, real emails |
 | Privacy in traces | [core/tracing.py](../src/jobhunt/core/tracing.py) | LangSmith only through an anonymizer built from `data/private_values.txt` |
-| Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py) | the profile is minimised and masked before any LLM call; `data/facts.toml` never goes to an LLM |
+| Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py), [core/pii.py](../src/jobhunt/core/pii.py) | the profile is minimised and masked before any LLM call; text an LLM rewrites uses numbered placeholders (`Masker`) restored locally; `data/facts.toml` never goes to an LLM |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
 
-## 9. How it is tested
+## 10. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -251,7 +299,8 @@ application with the checkpointer **and** the Store (`open_store()`:
   ([test_discover_graph.py](../tests/test_discover_graph.py),
   [test_triage_graph.py](../tests/test_triage_graph.py),
   [test_application.py](../tests/test_application.py),
-  [test_answers_flow.py](../tests/test_answers_flow.py)). Every step of an
+  [test_answers_flow.py](../tests/test_answers_flow.py),
+  [test_tailor_graph.py](../tests/test_tailor_graph.py)). Every step of an
   application test opens a new graph and checkpointer, like a new process.
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
@@ -261,7 +310,7 @@ application with the checkpointer **and** the Store (`open_store()`:
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 10. Where to change things
+## 11. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -274,8 +323,12 @@ application with the checkpointer **and** the Store (`open_store()`:
 | correct a saved answer | `jobhunt answers add "<question>" "<answer>"` (same question = same key) | `jobhunt answers list --search "..."` |
 | reuse fewer or more similar answers | `[answers] bank_min_score` in `data/preferences.toml` | a few `answers list --search` checks |
 | answer a new kind of question by rule | `answers/resolvers.py` `resolve()` | a case in `tests/test_answers_resolvers.py` |
+| change your master résumé | `data/resume_source.md` (keep the shape of `samples/resume.example.md`) | `jobhunt tailor <job> --no-llm` to see it parsed |
+| allow more or fewer rewrite rounds | `[tailor] max_rounds` in `data/preferences.toml` | `jobhunt tailor <job>` |
+| add a rule the tailor checks | `tailor/checks.py` `_content_checks` / `check_draft` | a case in `tests/test_tailor_rules.py` |
+| change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 11. Suggested reading order
+## 12. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -292,6 +345,9 @@ application with the checkpointer **and** the Store (`open_store()`:
    [answers/nodes.py](../src/jobhunt/answers/nodes.py),
    [answers/bank.py](../src/jobhunt/answers/bank.py) and
    [answers/resolvers.py](../src/jobhunt/answers/resolvers.py).
-6. [core/context.py](../src/jobhunt/core/context.py) and
+6. [tailor/graph.py](../src/jobhunt/tailor/graph.py), then
+   [tailor/nodes.py](../src/jobhunt/tailor/nodes.py) and
+   [tailor/checks.py](../src/jobhunt/tailor/checks.py).
+7. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-7. Any test file next to what you just read.
+8. Any test file next to what you just read.

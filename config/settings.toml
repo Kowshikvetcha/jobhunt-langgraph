@@ -105,3 +105,16 @@ cache_days = 30      # LLM results are cached (state/llm_cache.db) for this long
 # judge must confirm -> ask you.
 bank_min_score = 0.85  # reuse a saved answer for a DIFFERENT wording only at this similarity or above
 llm = true             # never used for legal, salary or self-identification questions
+
+[tailor]
+# Résumé tailoring (M5, ADR-024/025). Project choice, skill order and the "core
+# stack" line are rules; an LLM (role "smart") rewrites the summary and the
+# experience bullets; code checks + a judge (role "judge") verify every claim
+# against data/resume_source.md.
+llm = true                    # false: deterministic reorder only, no LLM
+max_rounds = 2                # rewrite -> check rounds; then failing bullets revert to your wording
+min_bullets_per_role = 2
+max_bullet_words = 45
+keywords = 25                 # job keywords ranked (and used for the coverage figure)
+pdf = true                    # false: Markdown + HTML only
+browser_channel = "chrome"    # Playwright channel for the PDF; "" = Playwright's own Chromium

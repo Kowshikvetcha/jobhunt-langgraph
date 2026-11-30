@@ -137,6 +137,25 @@ class AnswersSettings(BaseModel):
     llm: bool = True
 
 
+class TailorSettings(BaseModel):
+    """Résumé tailoring (M5, ADR-024/025)."""
+
+    # false: the deterministic reorder only (the old pipeline's behaviour), no LLM.
+    llm: bool = True
+    # Rewrite -> check rounds. Bullets still failing after the last round are
+    # put back in your master wording (never sent unchecked).
+    max_rounds: int = Field(2, ge=1, le=5)
+    min_bullets_per_role: int = Field(2, ge=1)
+    max_bullet_words: int = Field(45, ge=10)
+    # How many of the job's keywords to rank (and to measure coverage with).
+    keywords: int = Field(25, ge=5)
+    # Write a PDF (headless browser). false: Markdown + HTML only.
+    pdf: bool = True
+    # Playwright browser channel for the PDF: "chrome" = your installed Google
+    # Chrome (downloads nothing); "" = Playwright's own Chromium.
+    browser_channel: str = "chrome"
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -190,6 +209,20 @@ class Paths(BaseModel):
     def facts(self) -> Path:
         return self.data / "facts.toml"
 
+    @property
+    def resume_source(self) -> Path:
+        """Your master résumé: the ONLY source of facts for tailoring."""
+        return self.data / "resume_source.md"
+
+    @property
+    def projects(self) -> Path:
+        return self.data / "projects.json"
+
+    @property
+    def artifacts(self) -> Path:
+        """Generated files (résumés now; screenshots and snapshots from M6)."""
+        return self.state / "artifacts"
+
 
 class AppSettings(BaseModel):
     paths: Paths
@@ -200,6 +233,7 @@ class AppSettings(BaseModel):
     discover: DiscoverSettings = DiscoverSettings()
     triage: TriageSettings = TriageSettings()
     answers: AnswersSettings = AnswersSettings()
+    tailor: TailorSettings = TailorSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

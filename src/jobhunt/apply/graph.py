@@ -7,7 +7,7 @@ flowchart LR
     load_job -- "anything else" --> review{{"review (pause)"}}
     review -- "approve" --> tailor & answers
     review -- "reject" --> record
-    tailor --> prepare
+    tailor[["tailor (calls the tailor subgraph)"]] --> prepare
     answers[["answers (subgraph; may pause for questions)"]] --> prepare
     prepare --> approve{{"approve (pause)"}}
     prepare -. "you gave up at the questions" .-> record
@@ -46,8 +46,9 @@ from jobhunt.core.context import AppContext
 
 # Stored on every checkpoint (run metadata) and on the applications row. Threads
 # can wait for days; when nodes change between milestones, this says which
-# graph a paused thread was started with. v2: the answers subgraph (M4).
-GRAPH_VERSION = "application-v2"
+# graph a paused thread was started with. v2: the answers subgraph (M4);
+# v3: the tailor subgraph (M5).
+GRAPH_VERSION = "application-v3"
 
 
 def build() -> StateGraph:

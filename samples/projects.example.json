@@ -1,0 +1,19 @@
+{
+  "_comment": "data/projects.json: personal projects the tailor may add to a résumé (gitignored). A project is added only when the job mentions one of its SPECIFIC tags (generic_tags never qualify a project on their own), at most max_projects per résumé, most relevant first. Descriptions are used verbatim. This example is fictional.",
+  "max_projects": 2,
+  "generic_tags": ["python", "docker", "pandas", "numpy", "sql", "git", "linux", "api", "apis"],
+  "projects": [
+    {
+      "title": "Streaming Price Tracker",
+      "tags": ["kafka", "streaming", "flink", "python", "docker"],
+      "desc": "Tracks product prices from public feeds with Kafka and Flink; alerts on drops.",
+      "url": "https://github.com/example/price-tracker"
+    },
+    {
+      "title": "Document Q&A",
+      "tags": ["rag", "llm", "embeddings", "vector search", "fastapi", "python"],
+      "desc": "Answers questions over PDF manuals with retrieval-augmented generation.",
+      "url": "https://github.com/example/doc-qa"
+    }
+  ]
+}

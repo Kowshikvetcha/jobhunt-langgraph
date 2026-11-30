@@ -8,9 +8,9 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | Graph | Thread | Purpose | Status |
 |---|---|---|---|
 | `jd_summary` (playground) | none | Learning graph: summarize a JD, judge loop | ✅ M0 |
-| `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions | ✅ M1 |
+| `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions; **Naukri** read in your logged-in Chrome by its own node (`scan_site`: idle timeout + heartbeats, progress on the custom stream) | ✅ M1, Naukri M7 |
 | `triage` | none (one-shot run) | Title gate → rule gates → LLM fit facts (cached) → code verdict → judge on borderline (cached); verdicts in `triage` | ✅ M2 |
-| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ (**read_form** → answers) → **fill_form** (browser: fill + read back) → prepare → **approve pause** → **submit** (live only with `approve --submit`: gates, refill must match, write-ahead click, code from Gmail) → (check_sent pause) → record; or prepare → **handoff pause** (you apply by hand) → record | ✅ M3, answers M4, tailor M5, fill M6a, submit M6b, other ATS + hand-off M6c |
+| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ (**read_form** → answers) → **fill_form** (browser: fill + read back) → prepare → **approve pause** → **submit** (live only with `approve --submit`: gates, refill must match, write-ahead click, code from Gmail) → (check_sent pause) → record; or prepare → **handoff pause** (you apply by hand) → record. **Naukri**: read_form reads the job page; your approval comes before the Apply click; the drawer is answered only from approved answers, rules and the bank; a new question → **answers_again** (the same subgraph) → approve again | ✅ M3, answers M4, tailor M5, fill M6a, submit M6b, other ATS + hand-off M6c, Naukri M7 |
 | `tailor` (subgraph) | **called** from the application's `tailor` node (state mapped in and out; parent's checkpointer) | rules pick keywords, projects, stack line → `smart` rewrite with citations → code rules, then `judge` → loop ≤ `max_rounds` → failing items revert → Markdown/HTML/diff + PDF (headless Chrome) | ✅ M5 |
 | `answers` (subgraph) | in application (parent's checkpointer and store) | read the form → per question (`Send`): rules over `data/facts.toml` → answer bank (Store) → `fast` proposal + `judge` check → **one pause** for what is left → your answers saved to the bank | ✅ M4 |
 | `form_agent` | `create_agent` inside the `read_form` node, stateless (`checkpointer=False`) | reads a form code cannot: read-only tools (list fields, text near a field, reveal the form), answers with field keys and snippet ids only, every claim checked; never fills or submits | ✅ M6c |
@@ -52,7 +52,7 @@ flowchart TB
         ART[/artifacts/ - résumés M5, form screenshots and snapshots M6a/]
     end
     PDF[headless Chrome - M5 PDFs]
-    BRW[form browser - M6a: launch Chrome, or attach over CDP; browser.lock]
+    BRW[form browser - M6a: launch Chrome, or attach over CDP; browser.lock. Naukri always attaches - M7]
     CLI --> G
     WEB --> G
     STUDIO --> G
@@ -82,6 +82,8 @@ flowchart TB
 | `triage` | one row per job: verdict, reason, rule evidence, fit score, LLM assessment, judge (ADR-014) | M2 |
 | `triage_runs` | one row per triage run, with its summary | M2 |
 | `applications` | one row per application attempt (= thread): stage, what it waits for, outcome, your note, lease (ADR-019) | M3 |
+| `attempts` | one row per live submit try: started → submit_clicked → confirmed / submit_unconfirmed / not_sent; a hand-applied job is a confirmed row; a Naukri drawer closed before its Save is `withdrawn` (not_sent, with the page's evidence) (ADR-030, 034, 036) | M6b |
+| `otp_codes` | security codes already used (never reused) | M6b |
 
 ## Where things live
 
@@ -92,9 +94,9 @@ flowchart TB
 | `samples/` | Synthetic data for tests, demos, Studio |
 | `state/` (gitignored) | SQLite databases, `browser.lock`, generated artifacts (`artifacts/resumes/<job>/<hash>/`, `artifacts/forms/<job>/<time>/form.png`, `artifacts/snapshots/<date>/`) |
 | `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII, `browser.py` (form browser, lock, snapshots), `attempts.py` (live submit attempts), `gmail.py` (Gmail health, security codes) |
-| `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction) |
+| `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction, `naukri.py`: search pages and job pages in your browser) |
 | `src/jobhunt/triage/` | triage graph: `rules.py` (ported gates), `prompts.py`, `verdict.py`, `profile.py`, `evaluation.py`, `state.py`, `nodes.py`, `graph.py` |
-| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store), `form.py` (answers → fill plan, packet view), `channels/greenhouse.py` (fill + read back, submit button, confirmation, codes), `submit.py` (the submit node, `check_sent`) |
+| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store), `form.py` (answers → fill plan, packet view), `channels/greenhouse.py` (fill + read back, submit button, confirmation, codes), `channels/portal.py` (other ATS, M6c), `channels/naukri.py` (Apply and the question drawer, M7), `form_agent.py`, `submit.py` (the submit node, Naukri's drawer protocol, `check_sent`) |
 | `src/jobhunt/answers/` | answers subgraph: `facts.py` (`data/facts.toml` model), `questions.py` (reading forms), `resolvers.py` (rules, option fitting), `bank.py` (the Store), `prompts.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/tailor/` | tailor subgraph: `resume.py` (master résumé, ids, masked view), `select.py` (ported rules), `prompts.py` (`Draft` with citations, `FactCheck`), `checks.py` (rules, repair), `render.py` (HTML, PDF), `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |

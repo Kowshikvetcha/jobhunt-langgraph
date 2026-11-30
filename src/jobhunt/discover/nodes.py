@@ -1,8 +1,9 @@
 """Nodes and routing of the discover graph (wiring: graph.py).
 
     START -> plan_sources --dispatch--> fetch_source x N --> collect --dispatch--> finish -> END
-                                         ^  (Send, parallel)          |
-                                         +----------------------------+  round 1: probe new boards
+                              |          ^  (Send, parallel)   ^       |
+                              |          +---------------------|-------+  round 1: probe new boards
+                              +--------> scan_site (Naukri) ---+          (in the same super-step)
 
 Every node is async and keeps blocking work (SQLite, file reads) off the event
 loop with `asyncio.to_thread` (ADR-005).
@@ -27,6 +28,7 @@ from jobhunt.discover.sources import (
     FEED_FETCHERS,
     BoardNotFound,
     SourceOptions,
+    naukri,
 )
 from jobhunt.discover.state import DiscoverState, FetchTask, SourceResult
 
@@ -78,6 +80,7 @@ async def plan_sources(state: DiscoverState, runtime: Runtime[AppContext]) -> di
         settings.paths.boards_file,
         settings.discover.feeds,
         include_feeds=state.get("include_feeds", True),
+        sites=["naukri"] if settings.naukri.enabled and state.get("include_sites", True) else [],
         only=state.get("only"),
     )
     await asyncio.to_thread(services.jobs.start_run, run_id)
@@ -99,7 +102,14 @@ def dispatch(state: DiscoverState) -> list[Send] | Literal["finish"]:
     if not todo:
         return "finish"
     run_id = state["run_id"]
-    return [Send("fetch_source", FetchTask(source=s, run_id=run_id, round=round_no)) for s in todo]
+    # LEARN: one fan-out may target DIFFERENT nodes. A site read in the browser
+    # (Naukri) goes to scan_site, which has its own timeout and retry policy;
+    # all tasks still run in the same super-step, and collect waits for them all.
+    return [
+        Send("scan_site" if s["kind"] == "site" else "fetch_source",
+             FetchTask(source=s, run_id=run_id, round=round_no))
+        for s in todo
+    ]  # fmt: skip
 
 
 # --------------------------------------------------------------------------
@@ -131,6 +141,51 @@ async def fetch_source(task: FetchTask, runtime: Runtime[AppContext]) -> dict:
     seen, new = await asyncio.to_thread(services.jobs.upsert_postings, postings, task["run_id"])
     status = "ok" if seen else "empty"
     return {"results": [_result(task, status, seen=seen, new=new, started=started)]}
+
+
+# --------------------------------------------------------------------------
+# scan_site: Naukri, read in your logged-in automation Chrome (M7, ADR-035)
+# --------------------------------------------------------------------------
+# LEARN: a LONG node. A scan reads up to a dozen search pages and opens dozens
+# of postings, with human-paced pauses: 10-30 minutes. A fixed run_timeout
+# short enough to catch a hung page would also kill a healthy long scan, so
+# the node (graph.py) has an IDLE timeout with refresh_on="heartbeat": every
+# page that loads calls runtime.heartbeat(); a page that never loads stops
+# the beats, and the node is cancelled after scan_idle_seconds. Progress lines
+# go out through runtime.stream_writer (stream_mode="custom"; the CLI prints them).
+async def scan_site(task: FetchTask, runtime: Runtime[AppContext]) -> dict:
+    services = await get_services(runtime)
+    cfg = services.settings.naukri
+    started = time.perf_counter()
+    if services.browser is None:
+        return {"results": [_result(task, "error", error="no browser configured",
+                                    started=started)]}  # fmt: skip
+    jobs, run_id = services.jobs, task["run_id"]
+
+    async def lengths(ids: list[str]) -> dict[str, int]:
+        return await asyncio.to_thread(jobs.text_lengths, ids)
+
+    async def save(postings: list) -> tuple[int, int]:
+        return await asyncio.to_thread(jobs.upsert_postings, postings, run_id)
+
+    def progress(p: dict) -> None:
+        runtime.stream_writer({"source": task["source"]["id"], **p})
+
+    async with services.browser.page(attach=True) as page:
+        runtime.heartbeat()  # the lock is ours and the page is open
+        stats = await naukri.scan(page, cfg, lengths=lengths, save=save,
+                                  beat=runtime.heartbeat, progress=progress)  # fmt: skip
+    detail = (f"{stats.pages} page(s), {stats.cards} fresh card(s), {stats.stale} too old, "
+              f"{stats.opened} posting(s) opened, {stats.closed} closed, "
+              f"{stats.deferred} left for the next run")  # fmt: skip
+    if stats.stopped:
+        # An expected stop (login page, bot check, site down): the postings saved
+        # so far are kept, and the source is marked so you see why.
+        why = f"{stats.stopped} ({detail})"
+        return {"results": [_result(task, "error", seen=stats.seen, new=stats.new, error=why,
+                                    started=started)]}  # fmt: skip
+    status = "ok" if stats.seen else "empty"
+    return {"results": [_result(task, status, seen=stats.seen, new=stats.new, started=started)]}
 
 
 # LEARN: a node-level ERROR HANDLER (add_node(..., error_handler=fetch_failed)).

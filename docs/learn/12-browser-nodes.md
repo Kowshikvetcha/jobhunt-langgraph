@@ -134,6 +134,29 @@ deliberately unkind: a lookalike city ("Example City Heights") listed first,
 suggestions that arrive late, a field that drops its value after typing, the
 file input that disappears.
 
+### 7. A site that needs your session: attach mode (M7)
+
+Naukri answers a real, logged-in browser only, so its code always asks for
+`browser.page(attach=True)`: our own tab in your automation Chrome (over
+CDP), your cookies, nothing of yours navigated, our tab closed after, the same
+cross-process lock. Two kinds of code use it:
+
+- **a long read in discover**: `scan_site` reads search pages and postings
+  ([chapter 04](04-reliability.md) for its idle timeout);
+- **a short look in an application**: `read_form` opens the job page and
+  reads what it offers (`job_page()`: Apply, Apply on company site, Applied,
+  or an expired posting that redirected to a search page). Nothing is clicked
+  before your approval ([chapter 13](13-side-effects.md)).
+
+Reading a live site you are logged in to, without changing anything, is how
+M7's markup was learned: the Apply button is `#apply-button`, the applied
+badge `#already-applied`, the description a `job-desc-container` section, and
+the drawer's widgets were read from the old repo's saved pages. The fixtures
+([naukri_search.html](../../tests/fixtures/naukri_search.html),
+[naukri_job.html](../../tests/fixtures/naukri_job.html)) copy that markup,
+and [tests/naukri_site.py](../../tests/naukri_site.py) answers like the site:
+a job's page shows "Applied" only after its last answer.
+
 ## What a real run looked like
 
 A live data-science posting (13 questions, the city field, 3 EEOC questions,
@@ -148,6 +171,16 @@ an optional education block), with your real data on a copy of your state:
 
 Both fixes went into the fixture too, so the tests now copy the live behaviour.
 
+Naukri in M7, read-only, in your logged-in automation Chrome, on a copy of
+your state (nothing clicked):
+
+| | |
+|---|---|
+| search pages | 2 real pages, 23 fresh postings: the old card parser still reads them; ages like "3+ weeks ago" had never been read (fixed: weeks and months) |
+| job pages | 23 read by `job_page()`: 20 offer Apply, 3 "Apply on company site"; an old applied job shows Applied; an expired one redirects to a search page |
+| triage (rules only) | on card snippets, 3 of 23 qualified; with full descriptions, 7 of 10, so a new posting is now saved only with its description |
+| the drawer | not opened: Apply waits for your approval of a specific job |
+
 ## In this repo
 
 | File | What to look at |
@@ -161,6 +194,9 @@ Both fixes went into the fixture too, so the tests now copy the live behaviour.
 | [tests/browser_fakes.py](../../tests/browser_fakes.py) | `FixtureBrowser`: real Chrome, routed requests |
 | [tests/test_greenhouse_form.py](../../tests/test_greenhouse_form.py) | every field kind, dropped values, unplanned required fields, no submit |
 | [tests/test_application_form.py](../../tests/test_application_form.py) | questions → answers → filled form in the packet → approval |
+| [discover/sources/naukri.py](../../src/jobhunt/discover/sources/naukri.py) | `job_page`, `open_posting`, `scan`, `parse_cards` (M7) |
+| [apply/channels/naukri.py](../../src/jobhunt/apply/channels/naukri.py) | the drawer: `wait_next`, `write`, `run_drawer`, `reread` (M7) |
+| [tests/naukri_site.py](../../tests/naukri_site.py) | a fake naukri.com that remembers applications (M7) |
 
 ## Gotchas we hit
 

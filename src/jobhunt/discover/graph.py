@@ -4,7 +4,9 @@
 flowchart LR
     S((START)) --> plan_sources
     plan_sources -- "Send x N" --> fetch_source
+    plan_sources -- "Send (Naukri, in your browser)" --> scan_site
     fetch_source --> collect
+    scan_site --> collect
     collect -- "Send x M (new boards)" --> fetch_source
     plan_sources -. "nothing to fetch" .-> finish
     collect -- "no candidates" --> finish --> E((END))
@@ -12,7 +14,7 @@ flowchart LR
 
 Run it:  uv run jobhunt discover
 Studio:  uv run langgraph dev   (graph "discover"; real HTTP, writes state/jobhunt.db)
-Chapters: docs/learn/03-parallelism.md, docs/learn/04-reliability.md
+Chapters: docs/learn/03-parallelism.md, docs/learn/04-reliability.md (idle timeouts, M7)
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from langgraph.types import RetryPolicy, TimeoutPolicy
 
 from jobhunt.core.context import AppContext
 from jobhunt.core.http import TransientHTTPError
+from jobhunt.core.settings import NaukriSettings
 from jobhunt.discover.nodes import (
     collect,
     dispatch,
@@ -30,6 +33,7 @@ from jobhunt.discover.nodes import (
     fetch_source,
     finish,
     plan_sources,
+    scan_site,
 )
 from jobhunt.discover.state import DiscoverInput, DiscoverOutput, DiscoverState
 
@@ -51,10 +55,32 @@ FETCH_RETRY = RetryPolicy(
 FETCH_TIMEOUT = TimeoutPolicy(run_timeout=180)
 
 
+def site_timeout(cfg: NaukriSettings) -> TimeoutPolicy:
+    """The Naukri scan's limits (chapter 04, ADR-035).
+
+    LEARN: idle_timeout + refresh_on="heartbeat": the clock restarts each time
+    the node calls runtime.heartbeat() (after every page that loads), so a long
+    healthy scan runs on and a hung page stops it. run_timeout is a hard cap
+    that heartbeats never extend. ("auto" would also count stream writes and
+    other graph events as progress; here only a loaded page counts.)
+    """
+    return TimeoutPolicy(run_timeout=cfg.scan_max_minutes * 60,
+                         idle_timeout=cfg.scan_idle_seconds, refresh_on="heartbeat")  # fmt: skip
+
+
+# A browser scan is never retried by the graph: it already saved what it read,
+# and a login page or bot check will not go away by asking again.
+SITE_RETRY = RetryPolicy(max_attempts=1)
+
+
 def build(
-    *, retry: RetryPolicy = FETCH_RETRY, timeout: TimeoutPolicy | float = FETCH_TIMEOUT
+    *,
+    retry: RetryPolicy = FETCH_RETRY,
+    timeout: TimeoutPolicy | float = FETCH_TIMEOUT,
+    site: TimeoutPolicy | None = None,
 ) -> StateGraph:
-    """The uncompiled builder (tests pass a fast retry policy and short timeout)."""
+    """The uncompiled builder (tests pass a fast retry policy and short timeouts;
+    the CLI passes the scan limits from your [naukri] settings)."""
     builder = StateGraph(
         DiscoverState,
         context_schema=AppContext,
@@ -69,14 +95,22 @@ def build(
         timeout=timeout,
         error_handler=fetch_failed,
     )
+    builder.add_node(
+        "scan_site",
+        scan_site,
+        retry_policy=SITE_RETRY,
+        timeout=site or site_timeout(NaukriSettings()),
+        error_handler=fetch_failed,
+    )
     builder.add_node("collect", collect)
     builder.add_node("finish", finish)
 
     builder.add_edge(START, "plan_sources")
     # The list names every node dispatch() can lead to (Sends count as
     # "fetch_source"), so the drawn diagram is complete.
-    builder.add_conditional_edges("plan_sources", dispatch, ["fetch_source", "finish"])
+    builder.add_conditional_edges("plan_sources", dispatch, ["fetch_source", "scan_site", "finish"])
     builder.add_edge("fetch_source", "collect")
+    builder.add_edge("scan_site", "collect")
     builder.add_conditional_edges("collect", dispatch, ["fetch_source", "finish"])
     builder.add_edge("finish", END)
     return builder

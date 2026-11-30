@@ -123,17 +123,62 @@ result and its **failure streak**:
 - A *discovered* board that answers 404 three runs in a row is retired
   automatically ([ADR-013](../decisions/ADR-013-board-registry.md)).
 
+### 7. Long nodes: an idle timeout and heartbeats (M7)
+
+A Naukri scan ([ADR-035](../decisions/ADR-035-naukri-scan-in-the-browser.md))
+is one node that reads a dozen search pages and opens dozens of postings in a
+browser, with human-paced pauses: 10-40 minutes. A `run_timeout` short enough
+to catch a hung page would kill every healthy scan; one long enough for a
+healthy scan would let a hung page block the run for 40 minutes.
+
+`TimeoutPolicy` has a second clock for this:
+
+```python
+# discover/graph.py
+TimeoutPolicy(run_timeout=40 * 60,      # hard cap: never extended
+              idle_timeout=180,          # this long without progress -> cancelled
+              refresh_on="heartbeat")    # only runtime.heartbeat() counts as progress
+
+# discover/nodes.py: scan_site, after every page that loads
+runtime.heartbeat()
+runtime.stream_writer({"source": "site:naukri", "page": 3, "of": 12, ...})
+```
+
+- **`refresh_on="heartbeat"`** restarts the idle clock only on explicit
+  heartbeats. With `"auto"`, other graph events count as progress too. In an
+  M7 spike, a node that wrote to the custom stream every 0.4 s but never
+  called `heartbeat()` was cancelled after its 1 s idle limit under
+  `"heartbeat"`, while its twin that did call it ran to the end: reporting
+  progress is not the same as making it.
+- **Cancellation is cooperative** (asyncio). Playwright's awaits are
+  cancellable, and `async with browser.page()` closes the tab and releases the
+  lock on the way out. A blocking `time.sleep()` would delay it.
+- **A cancelled scan keeps its work**: postings are saved after each search
+  page, and the node's error handler (the same `fetch_failed`) turns the
+  `NodeTimeoutError` into an `error` record. No retry
+  (`RetryPolicy(max_attempts=1)`): a login page will not go away by asking again.
+- **One fan-out, different nodes.** `dispatch` returns
+  `Send("scan_site", ...)` for the site and `Send("fetch_source", ...)` for
+  boards and feeds; each node keeps its own retry and timeout policy, and
+  `collect` still runs once, after all of them.
+- **Progress as a stream.** `runtime.stream_writer(...)` emits on the
+  `"custom"` stream mode; the CLI asks for two modes at once
+  (`stream_mode=["updates", "custom"]`) and gets `(mode, chunk)` pairs.
+  Docs: [Streaming](https://docs.langchain.com/oss/python/langgraph/streaming).
+
 ## In this repo
 
 | File | What to look at |
 |---|---|
-| [discover/graph.py](../../src/jobhunt/discover/graph.py) | `FETCH_RETRY`, `FETCH_TIMEOUT`, `error_handler=` |
+| [discover/graph.py](../../src/jobhunt/discover/graph.py) | `FETCH_RETRY`, `FETCH_TIMEOUT`, `error_handler=`; `site_timeout()` and `SITE_RETRY` (M7) |
+| [discover/nodes.py](../../src/jobhunt/discover/nodes.py) | `scan_site`: `runtime.heartbeat()`, `runtime.stream_writer` (M7) |
 | [discover/nodes.py](../../src/jobhunt/discover/nodes.py) | `fetch_source` (expected outcome caught), `fetch_failed` (handler) |
 | [discover/sources/base.py](../../src/jobhunt/discover/sources/base.py) | `BoardNotFound`, `SourceError`, `get_json` |
 | [core/http.py](../../src/jobhunt/core/http.py) | `TransientHTTPError`: which HTTP failures are transient |
 | [core/jobs.py](../../src/jobhunt/core/jobs.py) | idempotent `upsert_postings`, `record_round` (health, streaks) |
 | [scripts/spikes/send_retry_error_handler.py](../../scripts/spikes/send_retry_error_handler.py) | 7 questions about retries, timeouts and handlers, answered by running them |
 | [tests/test_discover_graph.py](../../tests/test_discover_graph.py) | retry once, no retry for bugs, timeout, every source failing |
+| [tests/test_naukri_source.py](../../tests/test_naukri_source.py) | a page that never loads stopped by the idle timeout; the progress stream (M7) |
 
 ## Gotchas we hit
 
@@ -152,6 +197,11 @@ result and its **failure streak**:
   behind Greenhouse's 0.5 s gap, the last one waits ~15 s before its first
   byte. Hence the generous 180 s cap, with a 30 s timeout per HTTP request
   underneath.
+- **A long node needs its own clock** (M7). Giving the Naukri scan the boards'
+  180 s `run_timeout` would cancel every real scan; giving it 40 minutes would
+  let one hung page block discover for 40 minutes. `idle_timeout` with
+  heartbeats does both jobs; `test_a_page_that_never_loads_is_stopped_by_the_idle_timeout`
+  pins it (2 s idle in the test).
 - **Commits, not requests, were the slow part** (see chapter 03). Two choices
   came out of it ([ADR-011](../decisions/ADR-011-postings-out-of-state.md)):
   - Data that can be fetched again uses SQLite `synchronous=NORMAL`: a power
@@ -179,3 +229,7 @@ Experiments:
    fails, and why?
 4. Remove `goto="collect"` from `fetch_failed` and run
    `test_every_source_failing_still_finishes`.
+5. (M7) In the `scan()` helper of `tests/test_naukri_source.py`, set
+   `idle_timeout=0.05` and run `pytest tests/test_naukri_source.py -k scan`.
+   A healthy scan is now cancelled between two page loads: what does the
+   source's record say, and which postings were kept anyway?

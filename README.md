@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 6b (live submit after approval).** Discover fetches every configured
+> **Status: Milestone 7 (Naukri).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -26,8 +26,14 @@ documented next to the code that uses it.
 > you approve it with `--submit` and type the company name: the form is filled
 > again and must read back exactly what you approved, the click is recorded
 > before it is made, an emailed security code is read from Gmail, and anything
-> uncertain becomes a question to you, never a retry. See the
-> [roadmap](docs/learn/00-roadmap.md).
+> uncertain becomes a question to you, never a retry. Lever, Ashby, Workable and
+> other ATS forms are read from the page itself, a read-only form agent helps
+> only where code cannot name a field, and forms nothing here should fill are
+> handed to you (M6c). Naukri is searched in your logged-in Chrome and applied
+> to after your approval: its recruiter questions, shown only after Apply, are
+> answered only from what you approved or confirmed; any other question closes
+> the drawer before its Save (nothing is sent) and comes back to you (M7). See
+> the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -83,7 +89,7 @@ uv run jobhunt approve 1                 # or: reject 1 --note "why"
 uv run jobhunt apply <job id> --live     # a LIVE attempt (M6b); approve it with --submit
 uv run jobhunt attempts                  # live submit attempts; `sent <#> confirmed|not_sent`
 uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
-uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
+uv run jobhunt discover --only site:naukri   # Naukri, in your automation Chrome ([naukri] enabled) (M7)
 uv run jobhunt answers list              # your answer bank; --search "notice period"
 uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)

@@ -68,15 +68,22 @@ def feed_source(name: str) -> Source:
     return {"id": f"feed:{name}", "kind": "feed", "name": name, "origin": "feed"}
 
 
+def site_source(name: str) -> Source:
+    """A site read in your browser, not over HTTP (Naukri, M7)."""
+    return {"id": f"site:{name}", "kind": "site", "name": name, "origin": "site"}
+
+
 def plan(
     repo: JobsRepo,
     boards_file: Path,
     feeds: list[str],
     *,
     include_feeds: bool = True,
+    sites: list[str] | None = None,
     only: list[str] | None = None,
 ) -> list[Source]:
-    """Sync the curated boards into the registry and list everything to fetch."""
+    """Sync the curated boards into the registry and list everything to fetch.
+    `sites`: the sites switched on in settings (["naukri"] when [naukri] enabled)."""
     repo.sync_curated(load_boards_file(boards_file))
     sources = [
         board_source(b["ats"], b["token"], b["origin"])
@@ -85,6 +92,7 @@ def plan(
     ]
     if include_feeds:
         sources += [feed_source(f) for f in feeds if f in FEED_FETCHERS]
+    sources += [site_source(name) for name in sites or []]
     if only:
         wanted = {s.lower() for s in only}
         sources = [s for s in sources if s["id"].lower() in wanted]

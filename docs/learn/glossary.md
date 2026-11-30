@@ -28,7 +28,7 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Attempt** (this repo) | One live submit try, in the `attempts` table: started, not_sent, submit_clicked, submit_unconfirmed, confirmed. (M6b) |
 | **Read-back** (this repo) | After filling a form, reading each field's value from the page and comparing it with what was approved; a field that cannot be read counts as wrong. (M6a) |
 | **Dry run** | Every step of an application except the irreversible one: the form is filled and read back, never submitted. Fixed per thread in `mode`. (M3, M6a) |
-| **Launch / attach** (this repo) | The two browser modes: start a fresh headless Chrome per form, or connect to the logged-in automation Chrome over CDP (Chrome DevTools Protocol). (M6a) |
+| **Launch / attach** (this repo) | The two browser modes: start a fresh headless Chrome per form, or connect to the logged-in automation Chrome over CDP (Chrome DevTools Protocol). Naukri always attaches (`page(attach=True)`). (M6a, M7) |
 | **Route interception** | Playwright's `page.route`: answer a page's requests yourself, so tests run real browser code against local HTML. (M6a) |
 | **Failure snapshot** (this repo) | Screenshot + HTML of the page saved when a form step fails, under `state/artifacts/snapshots/`. (M6a) |
 | **Reversible masking** (this repo) | Private values replaced by numbered placeholders (`[private-1]`) before an LLM call and restored in its output (`core.pii.Masker`). (M5) |
@@ -74,5 +74,10 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Field key** (this repo) | How a form field is found again after a reload: `name:<name>`, else `id:<stable id>`, else `label:<text>`. The question's id on non-Greenhouse forms. (M6c) |
 | **Accessible name** | The name a browser gives a control for assistive technology, in a fixed order: `aria-labelledby`, `aria-label`, `<label>`, ... The reader follows it. (M6c) |
 | **Hand-off** (this repo) | A pause for a form nothing here should fill: you apply yourself and answer `jobhunt done <#> applied|skipped`. (M6c) |
+| **Idle timeout / heartbeat** | `TimeoutPolicy(idle_timeout=..., refresh_on="heartbeat")`: a node is cancelled after this long without progress, and `runtime.heartbeat()` is the progress. For long nodes a fixed `run_timeout` cannot fit (the Naukri scan). (M7) |
+| **Custom stream** | `runtime.stream_writer(data)` in a node emits `data` on `stream_mode="custom"`; ask for several modes and `astream` yields `(mode, chunk)`. (M7) |
+| **Site source** (this repo) | A discover source read in your logged-in browser instead of over HTTP (`site:naukri`), sent to its own node, `scan_site`. (M7) |
+| **Drawer** (this repo) | Naukri's chat panel that asks a recruiter's questions after Apply, one at a time; its last Save applies. (M7) |
+| **Withdrawn** (this repo) | `attempts.withdrawn()`: a recorded Naukri click turned into "not sent" because the drawer was closed before its Save AND the job page offers Apply again. The one automatic "not sent" after a click. (M7) |
 | **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M1 job upserts; M6b submits) |
 | **ADR** | Architecture Decision Record: a short document recording one decision, its alternatives and trade-offs (`docs/decisions/`). |

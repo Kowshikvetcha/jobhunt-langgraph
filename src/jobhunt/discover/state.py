@@ -21,13 +21,14 @@ from typing_extensions import TypedDict
 
 
 class Source(TypedDict):
-    """Something to fetch: an ATS board or a remote feed."""
+    """Something to fetch: an ATS board, a remote feed, or a site read in your
+    browser (Naukri, M7)."""
 
-    id: str  # "greenhouse:acme" or "feed:remotive"
-    kind: Literal["board", "feed"]
-    name: str  # the ATS ("greenhouse") or the feed ("remotive")
+    id: str  # "greenhouse:acme", "feed:remotive" or "site:naukri"
+    kind: Literal["board", "feed", "site"]
+    name: str  # the ATS ("greenhouse"), the feed ("remotive") or the site ("naukri")
     token: NotRequired[str]  # board tenant, e.g. "acme"
-    origin: Literal["curated", "discovered", "candidate", "feed"]
+    origin: Literal["curated", "discovered", "candidate", "feed", "site"]
     found_in: NotRequired[str]  # candidates: id of the job whose text linked to it
 
 
@@ -35,7 +36,7 @@ class SourceResult(TypedDict):
     """One fetch's outcome — the health record of that source for this run."""
 
     source_id: str
-    kind: Literal["board", "feed"]
+    kind: Literal["board", "feed", "site"]
     name: str
     token: str
     origin: str
@@ -59,6 +60,7 @@ class FetchTask(TypedDict):
 class DiscoverInput(TypedDict, total=False):
     only: list[str]  # source ids to fetch, e.g. ["greenhouse:acme", "feed:remotive"]
     include_feeds: bool  # default True
+    include_sites: bool  # Naukri in your browser, if [naukri] enabled; default True
     discovery: bool  # probe new boards found in job descriptions; default True
 
 
@@ -71,6 +73,7 @@ class DiscoverState(TypedDict):
     # input
     only: NotRequired[list[str]]
     include_feeds: NotRequired[bool]
+    include_sites: NotRequired[bool]
     discovery: NotRequired[bool]
     # set by plan_sources / collect
     run_id: NotRequired[str]

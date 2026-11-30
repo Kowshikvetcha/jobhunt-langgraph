@@ -69,6 +69,11 @@ async def collect_questions(state: AnswersState, runtime: Runtime[AppContext]) -
         # You fill this form yourself: nothing to answer here.
         return {"questions": [], "question_source": "none: you apply by hand"}
     reading = state.get("reading") or {}
+    if reading.get("source") == "naukri":
+        # M7: Naukri asks only after Apply. Its questions are the ones met in an
+        # earlier try of this application (none the first time).
+        return {"questions": list(reading.get("questions") or []), "from_page": True,
+                "question_source": "Naukri's drawer (questions met after Apply)"}  # fmt: skip
     if reading.get("status") == "read":
         # M6c: the page itself is the list of questions (apply/channels/portal.py)
         by = " (read by the form agent)" if reading.get("source") == "form agent" else ""
@@ -128,25 +133,34 @@ def _finalize(q: Question, order: int, answer: Any, source: str, detail: str = "
     return _item(q, order, "ok", value, source, detail)
 
 
-async def resolve_question(task: ResolveTask, runtime: Runtime[AppContext]) -> dict:
-    services = await get_services(runtime)
+async def _profile_text(settings: Any) -> str:
+    try:
+        return (await asyncio.to_thread(load_fit_profile, settings)).text
+    except ProfileMissing:
+        return ""
+
+
+async def rules_then_bank(
+    q: Question, order: int, job: dict, services: Any, store: Any, profile: str
+) -> tuple[AnswerItem | None, Any]:
+    """Steps 1 and 2 for one question: rules over your facts, then your saved
+    answers. Returns (an "ok" item or None, the rules' outcome).
+
+    Also used after your approval, when Naukri asks a question in its drawer
+    (apply/channels/naukri.py): there, ONLY these two steps may answer (ADR-036).
+    """
     settings = services.settings
-    q, job, order = task["question"], task["job"], task["order"]
     facts = await asyncio.to_thread(facts_for, settings)
     cfg = GateConfig.from_settings(settings.triage)
-    try:
-        profile = (await asyncio.to_thread(load_fit_profile, settings)).text
-    except ProfileMissing:
-        profile = ""
 
     # 1. rules over confirmed facts
     outcome = resolve(q, facts, job, cfg, profile)
     if isinstance(outcome, Resolved):
-        return {"resolved": [_finalize(q, order, outcome.answer, outcome.source, outcome.detail)]}
+        item = _finalize(q, order, outcome.answer, outcome.source, outcome.detail)
+        return (item if item["status"] == "ok" else None), outcome
     sensitive = isinstance(outcome, Ask) and outcome.sensitive
 
     # 2. the bank (exact match only for sensitive questions)
-    store = runtime.store
     if store is not None:
         hit = await bank.lookup(
             store, bank_namespace(services), q["label"],
@@ -156,7 +170,22 @@ async def resolve_question(task: ResolveTask, runtime: Runtime[AppContext]) -> d
             source = "bank" if hit.exact else f"bank ({hit.score:.2f})"
             item = _finalize(q, order, hit.answer, source, f"your answer to: {hit.question}")
             if item["status"] == "ok":
-                return {"resolved": [item]}
+                return item, outcome
+    return None, outcome
+
+
+async def resolve_question(task: ResolveTask, runtime: Runtime[AppContext]) -> dict:
+    services = await get_services(runtime)
+    settings = services.settings
+    q, job, order = task["question"], task["job"], task["order"]
+    profile = await _profile_text(settings)
+
+    # 1 + 2: rules over your facts, then your saved answers
+    item, outcome = await rules_then_bank(q, order, job, services, runtime.store, profile)
+    if item is not None:
+        return {"resolved": [item]}
+    if isinstance(outcome, Resolved):  # a rule answered, but no option fits it
+        return {"resolved": [_finalize(q, order, outcome.answer, outcome.source, outcome.detail)]}
     if isinstance(outcome, Ask):
         return {"resolved": [_not_answered(q, order, outcome.why)]}
 

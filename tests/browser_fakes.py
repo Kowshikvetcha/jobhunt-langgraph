@@ -34,16 +34,25 @@ def form_html(extra: str = "", submit_mode: str = "") -> str:
 
 
 class FixtureBrowser:
-    def __init__(self, routes: dict[str, str]) -> None:
+    """`routes`: {url substring: HTML}, or {url substring: handler}. A handler is
+    called with the request and returns the HTML, a dict of route.fulfill()
+    arguments (a redirect, say), or None (aborted); it may be async, and may
+    remember things between requests (tests/naukri_site.py)."""
+
+    def __init__(self, routes: dict[str, Any]) -> None:
         self.routes = routes
         self.pages: list[Any] = []  # every page handed out (to inspect afterwards)
         self.submitted: list[bool] = []  # window.__submitted when each page closed
         self.submits: list[int] = []  # how many times Submit was pressed, per page
+        self.calls: list[dict[str, Any]] = []  # page(**kwargs) of every page handed out
 
     @asynccontextmanager
-    async def page(self, **_: Any) -> AsyncIterator[Any]:
+    async def page(self, **kwargs: Any) -> AsyncIterator[Any]:
+        import inspect
+
         from playwright.async_api import async_playwright
 
+        self.calls.append(kwargs)
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(channel="chrome", headless=True)
             try:
@@ -55,6 +64,15 @@ class FixtureBrowser:
                     url = route.request.url
                     for key, html in self.routes.items():
                         if key in url:
+                            if callable(html):
+                                html = html(route.request)
+                                if inspect.isawaitable(html):
+                                    html = await html
+                            if html is None:
+                                break
+                            if isinstance(html, dict):
+                                await route.fulfill(**html)
+                                return
                             await route.fulfill(status=200, content_type="text/html", body=html)
                             return
                     await route.abort()

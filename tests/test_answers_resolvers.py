@@ -91,6 +91,46 @@ def test_years_and_skills():
     assert answer("Do you have experience in Rust?") is None  # unknown: bank or LLM may try
 
 
+NAUKRI = Facts(
+    work={"years_experience": "5", "employers": ["Example Co"], "current_company": "Example Co",
+          "relocate_yes": ["Pune", "Bengaluru"], "relocate_no": ["Far City"],
+          "certifications": ["Example Cloud Data Engineer Associate"]},
+)  # fmt: skip
+
+
+def naukri(label: str, facts: Facts = NAUKRI):
+    return resolve(q(label), facts, {"location": "Pune", "source": "naukri"}, CFG, PROFILE)
+
+
+def test_questions_seen_on_naukri():
+    # M7: ported from the old jh/naukri.py rules, with the real questions it met
+    assert naukri("Total IT Experience?").answer == "5"
+    assert naukri("Overall experience").answer == "5"
+    assert naukri("How many years of experience do you have in databrikcs?").answer == "5"
+    assert naukri("Do you have experience as data engineer") is None  # not on the profile
+    assert naukri("Are you ready to relocate to bengaluru?").answer == "Yes"
+    assert naukri("Are you willing to relocate to Far City?").answer == "No"
+    elsewhere = naukri("Are you willing to relocate to Kolkata?")
+    assert isinstance(elsewhere, Ask) and not elsewhere.sensitive
+    assert naukri("Are you ex-TCS employee? if not write NA").answer == "NA"
+    assert naukri("Are you an ex-Infosys employee?").answer == "No"
+    assert isinstance(naukri("Are you an ex Example employee?"), Ask)  # you were: details
+    assert naukri("Do you hold any AWS certification? If not, write NA").answer == "NA"
+    assert isinstance(naukri("Do you hold any Cloud certification? If not, write NA"), Ask)
+    assert naukri("How did you hear about this job?").answer == "Naukri"
+
+
+def test_typos_are_read_narrowly():
+    from jobhunt.answers.resolvers import skill_known, typo_of
+
+    known = {"databricks", "airflow", "pyspark"}
+    assert typo_of("databrikcs", known) == "databricks"  # a swapped pair is one edit
+    assert typo_of("airflwo", known) == "airflow"
+    assert typo_of("spark", known) is None  # too short to call a typo
+    assert typo_of("kubernetes", known) is None  # a real technology, not a misspelling
+    assert skill_known("databrikcs", PROFILE) and not skill_known("snowflake", PROFILE)
+
+
 def test_eeo_consent_files():
     gender = q("Gender", "select", ["Male", "Female", "Decline to self-identify"], section="eeo")
     assert resolve(gender, FACTS, JOB_HOME, CFG, PROFILE).answer == DECLINE

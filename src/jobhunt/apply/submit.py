@@ -2,7 +2,8 @@
 
     approve --(approve)--> submit --(confirmed / refused / dry run)--> record
                               |--(clicked, no confirmation)--> check_sent (PAUSE) --> record
-                              '--(form changed since approval)--> fill_form -> ... -> approve
+                              |--(form changed since approval)--> fill_form -> ... -> approve
+                              '--(Naukri asked a new question)--> answers_again -> ... -> approve
 
 Everything happens in ONE node because a browser page cannot survive a
 checkpoint, and a security code can take minutes to arrive. The node is
@@ -29,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -37,13 +39,17 @@ from langgraph.types import interrupt
 from pydantic import BaseModel
 
 from jobhunt.answers.facts import load_facts
+from jobhunt.answers.questions import Question
+from jobhunt.answers.resolvers import match_option, norm_label
 from jobhunt.apply import channels
+from jobhunt.apply.channels import naukri as naukri_ch
 from jobhunt.apply.form import form_plan
 from jobhunt.apply.state import ApplicationState
 from jobhunt.core.attempts import HUMAN_ONLY, AttemptBlocked
 from jobhunt.core.browser import snapshot
 from jobhunt.core.context import AppContext, get_services
 from jobhunt.core.jobs import utc_now
+from jobhunt.discover.sources.naukri import job_id_from_url
 from jobhunt.tailor.resume import relpath, safe_name
 
 
@@ -117,9 +123,11 @@ async def submit(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
     # Gate 4: the master switch.
     if not settings.submit.enabled:
         return _out("submit_disabled", "[submit] enabled is false in your settings")
-    # Gate 5: what you approved must have been a clean fill.
+    # Gate 5: what you approved must have been a clean fill (Naukri: an Apply
+    # button ready; its questions come after the click).
     form = state.get("form") or {}
-    if form.get("status") != "filled":
+    naukri = state["channel"] == "naukri"
+    if form.get("status") != ("ready" if naukri else "filled"):
         return _out("refused", f"the approved form was not filled cleanly ({form.get('status')})")
     tailored = state.get("tailored") or {}
     resume = settings.paths.root / tailored.get("file", "")
@@ -137,8 +145,9 @@ async def submit(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
                                   job["title"])  # fmt: skip
     if dup:
         return _out("refused", f"already applied: attempt #{dup['id']} ({dup['job_id']})")
-    # Gate 8: Gmail (a security code may be emailed after the click).
-    if settings.submit.require_gmail:
+    # Gate 8: Gmail (a security code may be emailed after the click; Naukri
+    # never sends one for an application).
+    if settings.submit.require_gmail and not naukri:
         if services.gmail is None:
             return _out("refused", "Gmail is not configured ([gmail] token_path)")
         ok, detail = await asyncio.to_thread(services.gmail.health)
@@ -154,6 +163,8 @@ async def submit(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
     except AttemptBlocked as exc:
         return _out("refused", f"blocked by attempt #{exc.existing['id']} "
                                f"({exc.existing['status']})")  # fmt: skip
+    if naukri:
+        return await _apply_on_naukri(state, services, attempt, resume, runtime.store)
     return await _fill_and_click(state, services, attempt, resume)
 
 
@@ -238,6 +249,149 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
     return _out("unconfirmed", "; ".join(notes), **extra)
 
 
+# --------------------------------------------------------------------------
+# Naukri (M7, ADR-036): the Apply click, then its question drawer
+# --------------------------------------------------------------------------
+NOT_APPLY = {"applied": "Naukri already shows this job as applied",
+             "closed": "the posting is no longer on Naukri",
+             "company_site": "the posting now sends you to the company's site"}  # fmt: skip
+
+
+def _first_line(exc: BaseException) -> str:
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0][:200]
+
+
+async def _drawer_answerer(state: ApplicationState, services: Any,
+                           store: Any) -> Callable:  # fmt: skip
+    """What may answer a question in Naukri's drawer, AFTER your approval:
+    1. the answer you approved for that very question (an earlier round),
+    2. rules over data/facts.toml, 3. your saved answers. Never an LLM: you
+    have not seen what it would say (ADR-036)."""
+    from jobhunt.answers.nodes import _profile_text, rules_then_bank
+
+    items = (state.get("answers") or {}).get("items", [])
+    approved = {norm_label(i["label"]): i for i in items if i["status"] == "ok"}
+    profile = await _profile_text(services.settings)
+    job = state["job"]
+
+    async def answer(q: naukri_ch.DrawerQuestion) -> tuple[Any, str]:
+        if (item := approved.get(norm_label(q.label))) is not None:
+            value = item["answer"]
+            if not q.options:
+                return value, "you approved it"
+            wanted = value if isinstance(value, list) else [value]
+            fits = [match_option(q.options, str(v)) for v in wanted]
+            if all(fits):
+                return (fits if q.kind == "multiselect" else fits[0]), "you approved it"
+        question = Question(id="naukri", label=q.label, required=not q.optional, kind=q.kind,
+                            options=q.options, section="custom")  # fmt: skip
+        got, _ = await rules_then_bank(question, 0, job, services, store, profile)
+        if got is not None:
+            return got["answer"], got["source"]
+        return None, "no approved answer, rule or saved answer covers it"
+
+    return answer
+
+
+def _with_question(reading: dict[str, Any], at: dict[str, Any]) -> dict[str, Any]:
+    """The reading plus the question Naukri asked, for the answers subgraph."""
+    qs = list(reading.get("questions") or [])
+    key = norm_label(at["label"])
+    if not any(norm_label(q["label"]) == key for q in qs):
+        qid = "naukri:" + hashlib.sha1(key.encode()).hexdigest()[:10]
+        qs.append({"id": qid, "label": at["label"], "required": True, "kind": at["kind"],
+                   "options": at["options"], "section": "custom"})  # fmt: skip
+    return {**reading, "questions": qs}
+
+
+async def _shot(page: Any, path: Path) -> Path | None:
+    try:
+        await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
+        await page.screenshot(path=str(path), timeout=10_000)
+        return path
+    except Exception:
+        return None
+
+
+async def _apply_on_naukri(state: ApplicationState, services: Any, attempt: dict,
+                           resume: Path, store: Any) -> dict:  # fmt: skip
+    settings, attempts = services.settings, services.attempts
+    cfg, root, job = settings.naukri, settings.paths.root, state["job"]
+    url = job["url"]
+    job_id = job.get("ats_job_id") or job_id_from_url(url)
+    answer = await _drawer_answerer(state, services, store)
+    stamp = utc_now().replace(":", "").replace("-", "")[:15]
+    folder = settings.paths.artifacts / "submits" / safe_name(state["job_id"]) / stamp
+    snaps = settings.paths.artifacts / "snapshots"
+    aid = attempt["id"]
+    async with services.browser.page(attach=True) as page:
+        try:
+            st = await naukri_ch.reread(page, url, job_id)
+            if st["problem"]:
+                raise RuntimeError(st["problem"])
+            if st["state"] != "apply":
+                raise RuntimeError(NOT_APPLY.get(st["state"], "the job page shows no Apply button"))
+        except Exception as exc:  # BEFORE the click: nothing was sent
+            why = _first_line(exc)
+            await snapshot(page, snaps, state["job_id"], "submit_refused", note=why)
+            await asyncio.to_thread(attempts.finish, aid, "not_sent",
+                                    detail=f"refused before the click: {why}")  # fmt: skip
+            return _out("refused", f"before the click: {why}", attempt_id=aid)
+        await _shot(page, folder / "before_click.png")
+
+        # LEARN: on Naukri the Apply click may BE the application (a job with
+        # no questions). So it is recorded first, like any submit click (M6b).
+        await asyncio.to_thread(attempts.mark_clicked, aid)
+        try:
+            await naukri_ch.click_apply(page)
+            result = await naukri_ch.run_drawer(page, answer, resume=resume,
+                                                max_steps=cfg.drawer_max_steps,
+                                                wait_s=cfg.drawer_wait_seconds)  # fmt: skip
+        except Exception as exc:  # after the click: never raised
+            result = naukri_ch.DrawerResult("unclear", f"error after the click: {_first_line(exc)}")
+        shot = await _shot(page, folder / "after_click.png")
+        after: dict[str, str] | None = None
+        if result.outcome != "applied":
+            # What does Naukri say now? The job page is the evidence.
+            try:
+                after = await naukri_ch.reread(page, url, job_id)
+            except Exception as exc:
+                after = {"state": "unknown", "problem": _first_line(exc)}
+            if after["state"] != "applied":
+                await snapshot(page, snaps, state["job_id"], f"naukri_{result.outcome}",
+                               note=result.evidence)  # fmt: skip
+        final_url = page.url
+
+    extra = {"attempt_id": aid, "confirmation_url": final_url,
+             "screenshot": relpath(shot, root) if shot else "",
+             "drawer": {"steps": result.steps, "evidence": result.evidence}}  # fmt: skip
+    if result.outcome == "applied" or (after and after["state"] == "applied"):
+        text = result.evidence if result.outcome == "applied" else "the job page shows Applied"
+        await asyncio.to_thread(attempts.finish, aid, "confirmed", confirmation_url=final_url,
+                                confirmation_text=text)  # fmt: skip
+        return _out("submitted", **extra)
+    if result.outcome == "stopped" and after and after["state"] == "apply":
+        # LEARN: the one automatic "not sent" after a click (ADR-036): the drawer
+        # was closed before its Save AND Naukri's own page offers Apply again.
+        why = f"{result.evidence}; closed before its Save, and the job page offers Apply again"
+        await asyncio.to_thread(attempts.withdrawn, aid, why)
+        at = result.stopped_at
+        if at and at.get("ask"):
+            out = _out("new_questions", f"Naukri asked {at['label']!r} ({at['why']}): "
+                                        "nothing was sent", **extra)  # fmt: skip
+            # The question joins the reading; answers_again asks you (or a rule,
+            # your bank or a checked LLM proposal answers it), then you approve again.
+            out["reading"] = _with_question(state.get("reading") or {}, at)
+            return out
+        return _out("refused", f"{result.evidence}; nothing was sent", **extra)
+    # Anything else after the click: only you can say whether it went through.
+    seen = f"; the job page shows {after['state']}" if after else ""
+    detail = f"{result.evidence}{seen}"
+    await asyncio.to_thread(attempts.finish, aid, "submit_unconfirmed",
+                            confirmation_url=final_url, detail=detail[:900])  # fmt: skip
+    return _out("unconfirmed", detail, **extra)
+
+
 async def _wait_for_code(services: Any, since: float, company: str) -> str | None:
     cfg = services.settings.submit
     deadline = time.monotonic() + cfg.otp_timeout_seconds
@@ -250,12 +404,16 @@ async def _wait_for_code(services: Any, since: float, company: str) -> str | Non
     return None
 
 
-def route_after_submit(state: ApplicationState) -> Literal["check_sent", "fill_form", "record"]:
+def route_after_submit(
+    state: ApplicationState,
+) -> Literal["check_sent", "fill_form", "answers_again", "record"]:
     status = state["outcome"]["status"]
     if status == "unconfirmed":
         return "check_sent"
     if status == "changed":
         return "fill_form"  # refill -> new packet -> your approval again
+    if status == "new_questions":
+        return "answers_again"  # Naukri asked something new (M7): answer -> approve again
     return "record"
 
 

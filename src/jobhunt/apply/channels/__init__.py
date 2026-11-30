@@ -3,12 +3,16 @@
     greenhouse   questions from Greenhouse's API; its widgets are known (M6a)
     portal       Lever, Ashby, Workable, SmartRecruiters, Recruitee, Breezy:
                  questions read from the page itself (M6c)
+    naukri       no form before the click: Apply, then a drawer of questions
+                 answered after your approval (M7, apply/channels/naukri.py;
+                 driven by apply/submit.py: _apply_on_naukri)
     handoff      no filler (Workday and the like, or a form that needs an
                  account): you apply by hand, the thread waits for you (M6c)
 
-Both filler modules offer the same calls — fill_form(page, url, plan, ...),
+Both form filler modules offer the same calls — fill_form(page, url, plan, ...),
 submit_button(page), wait_outcome(page, timeout), enter_code(page, code) — so
 fill_form and submit (apply/nodes.py, apply/submit.py) work with either.
+Naukri has its own path in both nodes.
 """
 
 from __future__ import annotations

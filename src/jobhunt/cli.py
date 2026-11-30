@@ -217,13 +217,29 @@ def doctor() -> None:
     with socket.socket() as sock:
         sock.settimeout(0.3)
         cdp_up = sock.connect_ex(("127.0.0.1", 9222)) == 0
+    nk = services.settings.naukri
+    needed = bcfg.mode == "attach" or nk.enabled
     table.add_row(
         "chrome cdp :9222",
-        _status(cdp_up or (False if bcfg.mode == "attach" else None)),
+        _status(cdp_up or (False if needed else None)),
         "reachable" if cdp_up else (
-            "not running: start the automation Chrome" if bcfg.mode == "attach"
-            else "not running (needed for attach mode: Naukri, M7)"),
+            "not running: start the automation Chrome (and log in to Naukri there)" if needed
+            else "not running (needed for attach mode and Naukri)"),
     )  # fmt: skip
+
+    # --- Naukri (M7): searched and applied to in that Chrome ---
+    if nk.enabled:
+        from jobhunt.discover.sources.naukri import search_urls
+
+        pages = len(search_urls(nk))
+        table.add_row(
+            "naukri",
+            _status(bool(pages) or False),
+            f"on: {pages} search page(s), {min(pages, nk.pages_per_run)} per run"
+            if pages else "on, but no keywords x cities (\\[naukri] keywords, cities)",
+        )  # fmt: skip
+    else:
+        table.add_row("naukri", _status(None), "off (\\[naukri] enabled = false)")
 
     # --- live submits (M6b) ---
     scfg = services.settings.submit
@@ -337,21 +353,26 @@ def discover(
         typer.Option(help="Fetch only this source, e.g. greenhouse:acme or feed:remotive."),
     ] = None,
     feeds: Annotated[bool, typer.Option(help="Include the remote-job feeds.")] = True,
+    sites: Annotated[
+        bool, typer.Option(help="Include Naukri (your automation Chrome), if [naukri] enabled.")
+    ] = True,
     discovery: Annotated[
         bool, typer.Option(help="Probe new boards linked from new job descriptions.")
     ] = True,
     fresh: Annotated[bool, typer.Option(help="Ignore cached HTTP responses.")] = False,
 ) -> None:
-    """Fetch every job board and feed in parallel and save the postings (M1)."""
+    """Fetch every job board and feed in parallel and save the postings (M1);
+    read Naukri's search pages in your automation Chrome (M7)."""
     from jobhunt.core.context import AppContext
     from jobhunt.core.http import HttpClient
     from jobhunt.core.tracing import traced
-    from jobhunt.discover.graph import graph
+    from jobhunt.discover.graph import build, site_timeout
     from jobhunt.discover.registry import BoardsFileError
 
     services = default_services()
     s = services.settings
-    inputs: dict = {"include_feeds": feeds, "discovery": discovery}
+    graph = build(site=site_timeout(s.naukri)).compile(name="discover")
+    inputs: dict = {"include_feeds": feeds, "include_sites": sites, "discovery": discovery}
     if only:
         inputs["only"] = only
 
@@ -360,12 +381,20 @@ def discover(
         async with HttpClient.from_settings(s, fresh=fresh) as http:
             # LEARN: max_concurrency caps how many tasks of one super-step run
             # at the same time — here, how many sources are fetched at once.
-            async for chunk in graph.astream(
+            # LEARN: two stream modes at once: "updates" (each node's output) and
+            # "custom" (what a node sends through runtime.stream_writer — here
+            # the Naukri scan's progress). Each item is then (mode, chunk).
+            async for mode, chunk in graph.astream(
                 inputs,
                 context=AppContext(services=services, http=http),
                 config={"max_concurrency": s.discover.max_concurrency},
-                stream_mode="updates",
+                stream_mode=["updates", "custom"],
             ):
+                if mode == "custom":
+                    console.print(f"  [dim]{chunk['source']}: page {chunk['page']}/{chunk['of']}, "
+                                  f"{chunk['cards']} fresh card(s), {chunk['new']} new so far[/]",
+                                  highlight=False)  # fmt: skip
+                    continue
                 for node, update in chunk.items():
                     update = update or {}
                     if node == "plan_sources":
@@ -747,7 +776,23 @@ def _print_resume(r: dict) -> None:
 
 FORM_STYLE = {"filled": "green", "problems": "red", "error": "red", "refused": "red",
               "blocked": "yellow", "unavailable": "yellow", "not_supported": "dim",
-              "handoff": "yellow", "skipped": "dim", "not_filled": "dim"}  # fmt: skip
+              "handoff": "yellow", "skipped": "dim", "not_filled": "dim", "ready": "green",
+              "closed": "dim"}  # fmt: skip
+
+
+def _print_outcome(outcome: dict | None) -> None:
+    """After a decision: why it ended so, and what Naukri's drawer was told (M7)."""
+    if not outcome:
+        return
+    if outcome.get("reason"):
+        console.print(f"  [dim]{outcome['reason'][:300]}[/]", highlight=False)
+    steps = (outcome.get("drawer") or {}).get("steps") or []
+    if steps:
+        console.print("  Naukri's questions after Apply:", highlight=False)
+        for st in steps:
+            given = "[dim](skipped)[/]" if st["answer"] is None else str(st["answer"])
+            console.print(f"    {st['question'][:70]} → {given}  [dim]({st['source']})[/]",
+                          highlight=False)  # fmt: skip
 
 
 def _print_form(f: dict) -> None:
@@ -954,6 +999,8 @@ def _decide(app_id: int, decision: str, note: str, yes: bool, submit: bool = Fal
                                    allow_submit=submit and live)  # fmt: skip
         console.print()
         _print_app_line(done)
+        snap = await graph.aget_state(driver.thread_config(done))
+        _print_outcome(snap.values.get("outcome"))
 
     _app_runner(run)
 
@@ -1042,6 +1089,8 @@ def continue_cmd(
     async def run(services, graph, http):
         done = await driver.continue_(services, graph, app_id, http=http, allow_submit=submit)
         _print_app_line(done)
+        snap = await graph.aget_state(driver.thread_config(done))
+        _print_outcome(snap.values.get("outcome"))
 
     _app_runner(run)
 

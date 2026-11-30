@@ -40,6 +40,13 @@ class Work(BaseModel):
     notice_days: str = ""  # e.g. "30"; 0 = immediately
     employers: list[str] = Field(default_factory=list)
     us_hours: str = ""  # willing to work US hours: "Yes" / "No"
+    # "Are you willing to relocate to <city>?": Yes for these places, No for
+    # those; any other place is asked (M7: frequent on Naukri).
+    relocate_yes: list[str] = Field(default_factory=list)
+    relocate_no: list[str] = Field(default_factory=list)
+    # Your certifications, as named on them. "Do you hold an <X> certification?
+    # If not, write NA" is answered "NA" only for an X none of these mention.
+    certifications: list[str] = Field(default_factory=list)
 
 
 class Authorization(BaseModel):

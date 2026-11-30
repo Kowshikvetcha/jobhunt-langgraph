@@ -21,6 +21,7 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> load_job;
 	answers__save --> fill_form;
+	answers_again__save --> fill_form;
 	approve -.-> record;
 	approve -.-> submit;
 	check_sent --> record;
@@ -36,6 +37,7 @@ graph TD;
 	review -.-> read_form;
 	review -.-> record;
 	review -.-> tailor__load_master;
+	submit -.-> answers_again__collect_questions;
 	submit -.-> check_sent;
 	submit -.-> fill_form;
 	submit -.-> record;
@@ -67,6 +69,16 @@ graph TD;
 	answers__collect_questions -.-> answers__ask_you;
 	answers__collect_questions -.-> answers__resolve;
 	answers__resolve --> answers__ask_you;
+	end
+	subgraph answers_again
+	answers_again__collect_questions(collect_questions)
+	answers_again__resolve(resolve)
+	answers_again__ask_you(ask_you)
+	answers_again__save(save)
+	answers_again__ask_you --> answers_again__save;
+	answers_again__collect_questions -.-> answers_again__ask_you;
+	answers_again__collect_questions -.-> answers_again__resolve;
+	answers_again__resolve --> answers_again__ask_you;
 	end
 	classDef default fill:#f2f0ff,line-height:1.2
 	classDef first fill-opacity:0

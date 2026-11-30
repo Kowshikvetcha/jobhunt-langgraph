@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M6c**; update the numbers and the built-vs-planned table as
+repository as of **M7**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -33,7 +33,9 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > approve with an explicit flag, at most once, and anything uncertain comes
 > back to me as a question. Forms that aren't published as data are read
 > from the page by code, and one tightly boxed agent reads the few that code
-> can't.
+> can't. On Naukri, where the questions only appear after you click Apply, I
+> approve first, and the questions are answered only from what I approved or
+> confirmed; anything else stops before it's sent and comes back to me.
 
 ### 2 minutes
 
@@ -100,6 +102,18 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > keys and ids of text it was shown, which code then checks. It can't type
 > or submit anything, so a page that tries to instruct it gets nowhere.
 > Sites that want an account or show a captcha are handed to me.
+>
+> **Naukri**, India's biggest job site, is harder: no API, it only answers a
+> logged-in browser, and its questions only appear *after* you click Apply,
+> in a chat drawer where the last answer applies. So the search runs in my
+> own logged-in Chrome as a long discover node with an idle timeout that
+> heartbeats refresh, and I approve *before* the Apply click, which is
+> recorded first because it may be the application itself. In the drawer,
+> only my approved answers, rules over my facts and my saved answers may
+> answer. Anything else closes the drawer before its Save. I checked that
+> this sends nothing on the 14 drawers my old system had closed, and the code
+> re-checks it every time by reading the job page again. The question then
+> comes back to me, and the thread loops to a new approval.
 
 ---
 
@@ -188,7 +202,10 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **3 acts** | needed before anything is sent: `apply --live`, the `[submit] enabled` switch, `approve --submit` with the company name typed |
 | **4 / 4** | real ATS forms read by code alone (Lever, Ashby, Workable named every required field; SmartRecruiters' bot check handed to me), after six fixes the live read showed |
 | **0** | model calls to read those forms; the agent runs only where code can't name a field |
-| **280 + 5** | offline tests (incl. real headless Chrome against local copies of the forms, submit and the agent included) + live tests against the real models |
+| **9 / 9** | Naukri drawers the old system closed before their last Save that still offer "Apply": closing sends nothing (the 3 it applied to show "Applied") |
+| **3 / 23 → 7 / 10** | Naukri postings qualified by rules when judged on card snippets, vs with full descriptions: so a new posting is saved only with its description |
+| **20 + 3** | real Naukri job pages read: Apply, or "Apply on company site" (handed to me, nothing clicked) |
+| **315 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -605,6 +622,42 @@ in the packet.
   M6b writes "submit clicked" before the click and never clicks twice.
 </details>
 
+<details><summary><b>A node that runs for 30 minutes: how do you time it out?</b></summary>
+
+Not with a fixed cap. The Naukri scan reads a dozen search pages and dozens of
+postings with human-paced pauses, so any `run_timeout` short enough to catch a
+hung page would kill a healthy scan. LangGraph's `TimeoutPolicy` also has an
+`idle_timeout`; with `refresh_on="heartbeat"`, only `runtime.heartbeat()`
+restarts it, and the node calls it after every page that loads. A hung page
+stops the beats and the node is cancelled; the error handler records it, and
+the postings saved page by page are kept. Progress goes out on the `custom`
+stream through `runtime.stream_writer`, which the CLI prints.
+
+- **In the code:** `scan_site` in `discover/nodes.py`, `site_timeout()` in `discover/graph.py`, ADR-035.
+- **Likely follow-up:** "Why not `refresh_on="auto"`?" It counts other graph
+  events as progress; I wanted only a loaded page to count.
+</details>
+
+<details><summary><b>Naukri shows its questions only after Apply. How do you get approval?</b></summary>
+
+I approve before the click, and the click is recorded first, because for a
+job with no questions the Apply click is the application. In the drawer, an
+answer may come only from what I approved, rules over my confirmed facts, or
+my saved answers: never an LLM, because I wouldn't have seen it. Anything else
+closes the drawer before its Save. That counts as "not sent" only with
+evidence: the code reads the job page again, and it must offer "Apply"; I
+checked that rule on 14 drawers the old system had closed. The question then
+goes into the thread and it loops back to me: answer it, approve a new packet,
+apply again.
+
+- **In the code:** `_apply_on_naukri` and `_drawer_answerer` in `apply/submit.py`, `attempts.withdrawn`, ADR-036.
+- **Likely follow-up:** "Why a second answers node?" The way out of `answers`
+  is a join with `tailor`, and a join only fires when both have finished
+  since it last fired. `tailor` won't run again, so routing back into
+  `answers` would wait forever; the same subgraph under a second name has a
+  plain edge out.
+</details>
+
 <details><summary><b>Why isn't the browser page in graph state?</b></summary>
 
 A Playwright page is a live connection to a browser process: it can't be
@@ -992,7 +1045,10 @@ that the map step has a side effect, which is why the write is idempotent.
 - The rules are regex-heavy and need maintenance. That's exactly why they only
   filter, and the LLM handles meaning.
 - Forms that need an account (Workday) or show a bot check are handed to me;
-  the project never works around a captcha.
+  the project never works around a captcha. So are Naukri's "Apply on company
+  site" jobs: the company's link only appears after a click.
+- Naukri's drawer is tested against a fixture built from its real markup; the
+  first live Apply waits for my approval of a specific job.
 - A label read from a field's block can include a line of help text; the
   answers still match, and I see every label in the approval.
 - Skill years fall back to total experience when a skill is on my profile,
@@ -1018,7 +1074,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M6c. Describe the rest as the design you're
+Say "built" only for M0–M7. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -1032,8 +1088,9 @@ implementing next.
 | M6a | Greenhouse forms filled in a dry run: browser layer, read-back, the form in the approval | built |
 | M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built (first live submit after your go-ahead) |
 | M6c | Other ATS forms read from the page, the form agent (read-only), hand-off to you | built |
-| M7 | Naukri | next |
-| M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
+| M7 | Naukri: search in my logged-in Chrome (idle timeout + heartbeats), approval before Apply, drawer answered only from approved answers, rules and the bank, new questions back to me | built (no live Apply yet) |
+| M8 | Gmail tracker: classify replies, match them to applications | next |
+| M9–M10 | Web console and daily run, LangSmith evaluations | planned |
 
 ---
 

@@ -29,6 +29,9 @@ current_title = "Data Engineer"
 notice_days = "30"            # 0 = can start immediately
 employers = ["Example Retail Co", "Example Analytics"]
 us_hours = "No"
+relocate_yes = ["Example City", "Other City"]   # "willing to relocate to <city>?" -> Yes
+relocate_no = ["Far City"]                      # -> No; any other place is asked
+certifications = []                             # e.g. ["Example Cloud Data Engineer Associate"]
 
 # "home" = your country ([triage.gates] home_names); "foreign" = any other.
 [work_authorization.home]

@@ -107,6 +107,29 @@ super-step (a fan-out over *nodes*; `Send` in M1 fans out over *data*).
 both. Since M4, `answers` is a subgraph that may itself pause for days for
 your answers ([chapter 10](10-subgraphs.md)); `tailor` is a stub until M5.
 
+### 8. A question that turns up after your approval (M7)
+
+Naukri shows its questions only after **Apply**, so the approval comes first
+([ADR-036](../decisions/ADR-036-naukri-apply-after-approval.md)). When the
+drawer asks something nothing may answer, `submit` closes it before its Save
+and returns `new_questions`; the thread must then ask you and come back to
+`approve` with a new packet:
+
+```text
+approve -> submit --(new_questions)--> answers_again -> fill_form -> prepare -> approve
+```
+
+Why `answers_again`, a second node holding the **same compiled subgraph**,
+instead of routing back into `answers`? Because the way out of `answers` is
+the join `add_edge(["tailor", "answers"], "fill_form")`. A join fires when
+**every** source has finished **since it last fired**; `tailor` will not run
+again in this thread, so `fill_form` would wait forever. A second node with a
+plain edge to `fill_form` has no such wait. Each run of either node gets its
+own checkpoint namespace, so the second run starts with clean subgraph state.
+
+The loop is safe because it goes through `approve` every time: each round is
+a new packet with a new hash, and nothing is sent without your answer to it.
+
 ## In this repo
 
 | File | What to look at |
@@ -116,6 +139,8 @@ your answers ([chapter 10](10-subgraphs.md)); `tailor` is a stub until M5.
 | [apply/driver.py](../../src/jobhunt/apply/driver.py) | `start`, `decide` (`Command(resume=...)`), `waiting_payload` |
 | [cli.py](../../src/jobhunt/cli.py) | `apply`, `pending`, `review`, `approve`, `reject`, `continue` |
 | [tests/test_application.py](../../tests/test_application.py) | every pause, both answers, invalid answers, leases |
+| [apply/graph.py](../../src/jobhunt/apply/graph.py) | `answers_again`: the loop back to your approval (M7) |
+| [tests/test_naukri_flow.py](../../tests/test_naukri_flow.py) | `test_an_unknown_question_closes_the_drawer_comes_to_you_and_back` (M7) |
 
 ## Gotchas we hit
 
@@ -148,3 +173,7 @@ Experiments:
    (Hint: the lease covers a run, not a prompt — the `Finished` check does.)
 2. Remove `response_schema=Decision` from `approve` and run
    `test_invalid_answer_changes_nothing`.
+3. (M7) In `apply/submit.py`, make `route_after_submit` return `"answers"`
+   instead of `"answers_again"` (and list `"answers"` in the graph's edge
+   list). Run `test_an_unknown_question_closes_the_drawer_comes_to_you_and_back`:
+   where does the thread stop, and what does `graph.aget_state(...).next` say?

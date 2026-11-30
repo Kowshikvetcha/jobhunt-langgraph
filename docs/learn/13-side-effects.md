@@ -141,6 +141,30 @@ code", only from a mail naming the company, never a code already used. Gmail
 errors propagate: an expired token must not look like "no mail yet" — which
 is also why Gmail health is a gate *before* the click.
 
+### 10. When the first click may already be the side effect (M7)
+
+On Naukri, **Apply** applies at once for a job with no questions; otherwise
+it opens a drawer whose **last** Save applies. You cannot know which before
+clicking, so the click is treated like a submit click: recorded first
+(`mark_clicked`), then made ([ADR-036](../decisions/ADR-036-naukri-apply-after-approval.md)).
+
+Inside the drawer, every question is answered from what you approved, rules
+over your facts or your saved answers, and nothing else. Anything else closes
+the drawer **before** its Save. Is that "not sent"? Rule 8 says only you may
+turn a recorded click into "not sent" — unless there is evidence as good as
+your word. Here there is:
+
+- **checked before any live run**: of the 14 drawers the old system closed,
+  the 9 postings still open all offer "Apply" again; the 3 it applied to show
+  "Applied";
+- **checked every time**: after closing the drawer, the job page is read
+  again, and only if it offers **Apply** does `attempts.withdrawn()` record
+  `submit_clicked -> not_sent`, with that evidence in the row. Anything else
+  stays `submit_unconfirmed` and goes to you.
+
+`withdrawn()` is the one automatic "not sent" after a click, and it refuses
+without evidence or from any status but `submit_clicked`.
+
 ## What testing found
 
 The first end-to-end submit test never saw a "thank you": the fixture's
@@ -163,6 +187,9 @@ closed: a wrong assumption shows up as a question, not as a duplicate.
 | [apply/driver.py](../../src/jobhunt/apply/driver.py) | `decide(..., allow_submit)`, `continue_(..., allow_submit)`, `answer_sent` |
 | [tests/test_attempts.py](../../tests/test_attempts.py) | the state machine, the index, codes, comparison |
 | [tests/test_submit_flow.py](../../tests/test_submit_flow.py) | confirmed, no permission, switch off, code, unconfirmed, a recorded click never repeated, a changed form, the gates |
+| [apply/submit.py](../../src/jobhunt/apply/submit.py) | `_apply_on_naukri` (re-read, mark, Apply, drawer, evidence), `_drawer_answerer` (M7) |
+| [core/attempts.py](../../src/jobhunt/core/attempts.py) | `withdrawn`: the one automatic "not sent" after a click, with the page's evidence (M7) |
+| [tests/test_naukri_flow.py](../../tests/test_naukri_flow.py) | one-click, a drawer answered by rules, a question that comes back to you, an answer that did not land (M7) |
 
 ## Gotchas we hit
 
@@ -194,6 +221,10 @@ uv run pytest tests/test_submit_flow.py             # the protocol against the l
 
 Before a real submit: `[submit] enabled = true` and `[gmail] token_path` in
 `data/preferences.toml`, and the old pipeline's scheduled task switched off.
+
+Naukri (M7) uses the same commands: `jobhunt apply <naukri job id> --live`,
+`jobhunt approve <#> --submit`; after the submit, the drawer's questions and
+where each answer came from are printed. Gmail is not required for Naukri.
 
 Experiments:
 1. Swap the two lines in `_fill_and_click` (click first, then

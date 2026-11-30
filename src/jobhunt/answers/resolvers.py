@@ -87,7 +87,7 @@ SOURCE_REFERRAL = {
     "greenhouse": "Company website", "lever": "Company website", "ashby": "Company website",
     "workable": "Company website", "smartrecruiters": "Company website",
     "recruitee": "Company website", "breezy": "Company website",
-    "remotive": "Remotive", "remoteok": "Remote OK", "jobicy": "Jobicy",
+    "remotive": "Remotive", "remoteok": "Remote OK", "jobicy": "Jobicy", "naukri": "Naukri",
 }  # fmt: skip
 
 
@@ -214,13 +214,67 @@ def _skill_words(subject: str) -> list[str]:
     return [t for t in re.split(r"[\s/,]+", s) if t and t not in QUALIFIERS]
 
 
+def _osa_distance(a: str, b: str, limit: int) -> int:
+    """Edit distance counting a swap of two neighbouring letters as one edit
+    (optimal string alignment), with an early exit past `limit` (ported jh/naukri.py)."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev2: list[int] | None = None
+    prev = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            swapped = i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]
+            if prev2 is not None and swapped:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > limit:
+            return limit + 1
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+def _real_terms() -> set[str]:
+    from jobhunt.tailor.select import TECH_TERMS
+
+    return {w for t in TECH_TERMS for w in re.split(r"[\s/]+", t.lower()) if w}
+
+
+def typo_of(token: str, known: set[str]) -> str | None:
+    """The known word that `token` misspells ('databrikcs' -> 'databricks'), or None.
+
+    Narrow on purpose, because a wrong match puts your years against a skill you
+    may not have: only words of 6+ letters; at most 1 edit (2 from 9 letters; a
+    swapped pair counts as 1); the nearest known word must be unique; a word
+    that is itself a real technology name is never a typo ('pyspark' is not a
+    misspelt 'spark')."""
+    t = (token or "").lower()
+    if len(t) < 6 or not t.isalpha() or t in known or t in _real_terms():
+        return None
+    limit = 2 if len(t) >= 9 else 1
+    hits = sorted((_osa_distance(t, k, limit), k) for k in known
+                  if len(k) >= 6 and abs(len(k) - len(t)) <= limit)  # fmt: skip
+    hits = [h for h in hits if h[0] <= limit]
+    if not hits or (len(hits) > 1 and hits[0][0] == hits[1][0]):
+        return None
+    return hits[0][1]
+
+
 def skill_known(subject: str, profile_text: str) -> bool:
-    """Every fact-bearing word of the subject appears in your profile."""
+    """Every fact-bearing word of the subject appears in your profile (a word
+    misspelt by the form, like 'databrikcs', counts as the profile's word)."""
     words = _skill_words(subject)
     text = (profile_text or "").lower()
-    return bool(words) and all(
-        re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text) for w in words
-    )
+    vocab: set[str] | None = None
+    for w in words:
+        if re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text):
+            continue
+        if vocab is None:
+            vocab = set(re.findall(r"[a-z]{6,}", text))
+        if typo_of(w, vocab) is None:
+            return False
+    return bool(words)
 
 
 def years_for(subject: str, facts: Facts, profile_text: str) -> Outcome:
@@ -283,6 +337,58 @@ def _notice(n: str, facts: Facts) -> Outcome:
     if "notice" in n:
         return Resolved("Immediately" if d == 0 else f"{d} days", "facts:work.notice_days")
     return Resolved("Immediately" if d == 0 else f"Within {d} days", "facts:work.notice_days")
+
+
+def _place_in(place: str, places: list[str]) -> bool:
+    return any(re.search(rf"\b{re.escape(norm_label(p))}\b", place) for p in places if p.strip())
+
+
+_CERT_STOP = {"do", "you", "have", "hold", "any", "a", "an", "the", "relevant", "valid",
+              "active", "professional", "your", "are", "is", "there", "such", "as", "or",
+              "and", "of", "in", "on"}  # fmt: skip
+
+
+def _screeners(n: str, facts: Facts) -> Outcome:
+    """Questions Naukri recruiters ask often, answered only when the SUBJECT was
+    checked against your facts (the old repo's rule S4):
+    * "Are you an ex-<X> employee? (if not, write NA)": X is none of your
+      employers -> "NA" (or "No"); X is one -> asked (the true answer may need
+      an employee id).
+    * "Do you hold a <X> certification? If not, write NA": no certification of
+      yours mentions X -> "NA"; one does, or no list in facts -> asked.
+    * "Are you willing to relocate to <place>?": Yes / No from your
+      relocate_yes / relocate_no lists; any other place -> asked.
+    None: not one of these questions."""
+    na = bool(re.search(r"(?:if\s+not|otherwise|else)\s+(?:please\s+)?(?:write|mention|put|"
+                        r"type|enter)\s+na\b", n))  # fmt: skip
+    if m := re.search(r"\bex\s?([a-z][a-z0-9&.]{1,30}?)\s+(?:employee|associate|staff)\b", n):
+        mine = [x for x in (*facts.work.employers, facts.work.current_company) if x.strip()]
+        if not mine:
+            return Ask("no employers in data/facts.toml", sensitive=False, category="work")
+        if any(m.group(1) in norm_label(x) for x in mine):
+            return Ask(f"you worked at {m.group(1)}: the answer may need details",
+                       sensitive=False, category="work")  # fmt: skip
+        return Resolved("NA" if na else "No", "facts:work.employers", f"not {m.group(1)}")
+    if na and re.search(r"\bcertifi(?:ed|cation|cations|cate|cates)\b", n):
+        m = re.search(r"((?:[a-z0-9+#.]+\s+){0,4})certifi", n)
+        subject = [t for t in (m.group(1).split() if m else [])
+                   if t not in _CERT_STOP and len(t) > 1]  # fmt: skip
+        mine = " ".join(norm_label(c) for c in facts.work.certifications)
+        held = any(re.search(rf"\b{re.escape(t)}\b", mine) for t in subject)
+        if not mine or not subject or held:
+            return Ask("a certification question your facts cannot settle",
+                       sensitive=False, category="work")  # fmt: skip
+        return Resolved("NA", "facts:work.certifications", f"none mentions {' '.join(subject)}")
+    if m := re.search(r"\b(?:ready|willing|open|comfortable)\s+(?:to|with)\s+"
+                      r"(?:relocat\w*|mov\w*)\s+(?:to\s+)?(.+)$", n):  # fmt: skip
+        place = m.group(1).strip()
+        if _place_in(place, facts.work.relocate_yes):
+            return Resolved("Yes", "facts:work.relocate_yes", place)
+        if _place_in(place, facts.work.relocate_no):
+            return Resolved("No", "facts:work.relocate_no", place)
+        return Ask(f"relocation to {place}: not in your relocate lists",
+                   sensitive=False, category="work")  # fmt: skip
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -357,11 +463,29 @@ def resolve(
         v = facts.work.us_hours
         return Resolved(v, "facts:work.us_hours") if v else None
 
+    # Screeners seen on Naukri (ported jh/naukri.py, M7)
+    if (out := _screeners(n, facts)) is not None:
+        return out
+
     # Years and skills
     if re.search(r"\byears?\b|\byrs?\b", n) and "experience" in n:
         return _years(label, n, facts, profile_text)
-    if m := re.match(r"(?:do|have)\s+you\s+(?:have\s+)?(?:any\s+)?(?:hands on\s+)?"
-                     r"(?:experience|worked)\s+(?:in|with|on)\s+(.+)$", n):  # fmt: skip
+    total = (
+        r"(?:what\s+is\s+your\s+)?(?:total|overall)\s+(?:it\s+|work\s+|professional\s+)?"
+        r"experience(?:\s+(?:in|with|on|as)\s+(.+))?$"
+    )
+    if m := re.match(total, n):
+        # "Total IT Experience?" (no "years" in it): your total, or one skill's years
+        if m.group(1):
+            return years_for(m.group(1), facts, profile_text)
+        if facts.work.years_experience:
+            return Resolved(facts.work.years_experience, "facts:work.years_experience")
+        return Ask("no total years in data/facts.toml", category="years")
+    have = (
+        r"(?:do|have)\s+you\s+(?:have\s+)?(?:any\s+)?(?:hands on\s+)?"
+        r"(?:experience|worked)\s+(?:in|with|on|as)\s+(?:an?\s+)?(.+)$"
+    )
+    if m := re.match(have, n):
         return (
             Resolved("Yes", "skill on your profile")
             if skill_known(m.group(1), profile_text)

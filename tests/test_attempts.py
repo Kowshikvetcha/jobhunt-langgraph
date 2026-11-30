@@ -65,6 +65,25 @@ def test_a_clicked_attempt_is_never_not_sent_by_code(store):
         store.resolve(a["id"], "confirmed")  # only clicked, unconfirmed attempts resolve
 
 
+def test_a_naukri_drawer_closed_before_its_save_is_withdrawn_with_evidence(store):
+    a = store.claim(1, "gh:acme:1", "h")
+    with pytest.raises(ValueError):
+        store.withdrawn(a["id"], "page offers Apply again")  # no click recorded yet
+    store.mark_clicked(a["id"])
+    with pytest.raises(ValueError):
+        store.withdrawn(a["id"], " ")  # never without the page's evidence
+    store.withdrawn(a["id"], "closed before its Save; the job page offers Apply again")
+    got = store.get(a["id"])
+    assert got["status"] == "not_sent" and got["detail"].startswith("withdrawn before the last")
+    assert store.open_blockers() == []
+    store.claim(1, "gh:acme:1", "h2")  # not_sent does not block: the job can be tried again
+    b = store.claim(2, "lever:acme:9", "h")
+    store.mark_clicked(b["id"])
+    store.finish(b["id"], "submit_unconfirmed")
+    with pytest.raises(ValueError):
+        store.withdrawn(b["id"], "evidence")  # an unconfirmed click is yours to settle
+
+
 def test_confirmed_blocks_forever(store):
     a = store.claim(1, "gh:acme:1", "h")
     store.mark_clicked(a["id"])

@@ -161,7 +161,8 @@ class BrowserSettings(BaseModel):
 
     # "launch": a separate Chrome started for each form and closed after it
     #           (public ATS forms need no login; your own Chrome is never touched).
-    # "attach": your logged-in automation Chrome over CDP (needed for Naukri, M7).
+    # "attach": your logged-in automation Chrome over CDP. Naukri always
+    #           attaches (it needs your session), whatever this says (M7).
     mode: Literal["launch", "attach"] = "launch"
     cdp_url: str = "http://127.0.0.1:9222"
     channel: str = "chrome"  # launch mode: "chrome" = installed Chrome; "" = Playwright's
@@ -207,6 +208,45 @@ class FormAgentSettings(BaseModel):
     role: str = "fast"  # model role from config/models.toml
     max_model_calls: int = Field(8, ge=2)
     max_tool_calls: int = Field(20, ge=1)
+
+
+class NaukriSettings(BaseModel):
+    """Naukri (M7, ADR-035/036): searched and applied to in your logged-in
+    automation Chrome ([browser] cdp_url), whatever [browser] mode says."""
+
+    # false: discover never opens Naukri, and Naukri jobs are handed to you.
+    enabled: bool = False
+    # Search pages: one per keyword x city ("data engineer" in "pune" ->
+    # naukri.com/data-engineer-jobs-in-pune). search_urls, if set, replaces them.
+    keywords: list[str] = Field(default_factory=list)
+    cities: list[str] = Field(default_factory=list)
+    experience: int = Field(0, ge=0)  # Naukri's experience filter, in years; 0 = none
+    search_urls: list[str] = Field(default_factory=list)
+    # Postings older than this are not saved (also sent as Naukri's freshness filter).
+    max_age_days: int = Field(3, ge=1)
+    # Per run: search pages read (rotated daily so every page gets its turn),
+    # and postings opened to read their full description.
+    pages_per_run: int = Field(12, ge=1)
+    max_new_per_run: int = Field(40, ge=0)
+    # Random pauses in seconds [min, max]: people do not read 30 pages in 30
+    # seconds, and neither should this.
+    page_delay_seconds: tuple[float, float] = (4.0, 9.0)
+    job_delay_seconds: tuple[float, float] = (2.0, 4.0)
+    # The scan stops when no page has loaded for this long, or after this long in all.
+    scan_idle_seconds: float = Field(180.0, gt=0)
+    scan_max_minutes: float = Field(40.0, gt=0)
+    # Applying: drawer questions handled before giving up, and how long to wait
+    # for the next question or for "Applied to ...".
+    drawer_max_steps: int = Field(12, ge=1)
+    drawer_wait_seconds: float = Field(10.0, gt=0)
+
+    @model_validator(mode="after")
+    def _delays(self) -> NaukriSettings:
+        for name in ("page_delay_seconds", "job_delay_seconds"):
+            lo, hi = getattr(self, name)
+            if not 0 <= lo <= hi:
+                raise ValueError(f"naukri.{name}: need 0 <= min <= max")
+        return self
 
 
 class Paths(BaseModel):
@@ -295,6 +335,7 @@ class AppSettings(BaseModel):
     submit: SubmitSettings = SubmitSettings()
     gmail: GmailSettings = GmailSettings()
     form_agent: FormAgentSettings = FormAgentSettings()
+    naukri: NaukriSettings = NaukriSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

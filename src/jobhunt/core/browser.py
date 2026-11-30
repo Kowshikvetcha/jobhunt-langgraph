@@ -120,16 +120,18 @@ class BrowserProvider:
         self.lock = FileLock(lock_path)
 
     @asynccontextmanager
-    async def page(self, *, headless: bool | None = None) -> AsyncIterator[Any]:
+    async def page(self, *, headless: bool | None = None,
+                   attach: bool = False) -> AsyncIterator[Any]:  # fmt: skip
         """One page, behind the lock. `headless` overrides the setting (launch mode):
-        live submits run in a visible window by default."""
+        live submits run in a visible window by default. `attach=True` always uses
+        your logged-in automation Chrome (Naukri needs your session, M7)."""
         from playwright.async_api import async_playwright
 
         cfg = self.settings
         await self.lock.acquire(cfg.lock_timeout_seconds)
         try:
             async with async_playwright() as pw:
-                if cfg.mode == "attach":
+                if attach or cfg.mode == "attach":
                     async with self._attached(pw) as page:
                         yield page
                 else:
@@ -137,7 +139,10 @@ class BrowserProvider:
                     async with self._launched(pw, show) as page:
                         yield page
         finally:
-            await asyncio.to_thread(self.lock.release)
+            # Called directly, not in a thread: an unlock is a microsecond OS
+            # call, and an awaited release could itself be cancelled when the
+            # node is (an idle timeout, M7), leaving the lock held.
+            self.lock.release()
 
     @asynccontextmanager
     async def _launched(self, pw: Any, headless: bool) -> AsyncIterator[Any]:

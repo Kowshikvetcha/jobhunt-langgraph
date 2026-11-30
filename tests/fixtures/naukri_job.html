@@ -1,0 +1,195 @@
+<!doctype html>
+<!-- A Naukri job page and its question drawer, rebuilt from the markup read
+     live in M7 and the old repo's saved pages (made-up job). Configured by
+     window.JOB (injected at EXTRA): {id, title, state, flow}, where state is
+     apply | company_site | applied (expired: tests/naukri_site.py redirects) and
+     flow lists the recruiter's
+     questions: {q, type: text|radio|checkbox|chips|upload, options, optional,
+     maxlength}. An empty flow applies on the Apply click itself (one-click).
+
+     Like the real site: the greeting comes first, each widget renders a beat
+     after its question, Save's wrapper takes the clicks, a chip sends itself,
+     and the application is recorded (POST /__applied) only after the LAST
+     answer. Closing the drawer sends nothing: the page offers Apply again. -->
+<html lang="en">
+<head><meta charset="utf-8"><title>Job</title>
+<style>
+  ._chatBotContainer { position: fixed; right: 0; top: 0; width: 440px; height: 100%;
+                       background: #fff; border-left: 1px solid #ccc; overflow: auto; }
+  .sendMsgbtn_container { display: inline-block; padding: 6px; cursor: pointer; }
+  .sendMsg { padding: 4px 10px; border: 1px solid #333; }
+  .chatbot_Chip { display: inline-block; padding: 4px 8px; border: 1px solid #275df5; margin: 2px;
+                  cursor: pointer; }
+  .crossIcon { cursor: pointer; padding: 4px; }
+  .textArea { min-height: 24px; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<header><a href="https://www.naukri.com/">Naukri</a> <a href="#">Jobs</a></header>
+<main>
+  <h1 class="styles_jd-header-title__x" id="title">Job</h1>
+  <div class="styles_jd-header-comp-name__x">Acme Analytics</div>
+  <div class="styles_jhc__apply-button-container__x" id="buttons"></div>
+  <section class="styles_job-desc-container__x">
+    <h2>Job description</h2>
+    <div class="styles_JDC__dang-inner-html__x">
+      We are looking for a data engineer to design, build and run batch and streaming data
+      pipelines. You will work with Python, Spark and SQL on a cloud data platform, model data
+      for analytics, and keep pipelines reliable with tests, monitoring and clear documentation.
+      Requirements: 3 to 6 years of experience in data engineering; strong Python and SQL;
+      experience with Spark; good communication. Nice to have: Airflow, dbt, Kafka.
+      Role: Data Engineer. Industry Type: IT Services. Employment Type: Full Time, Permanent.
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+<!-- EXTRA -->
+<script>
+const JOB = window.JOB || {id: "111111111111", title: "Data Engineer", state: "apply", flow: []};
+window.__submits = 0; window.__submitted = false; window.__closed = 0;
+window.__applyClicks = 0; window.__answers = [];
+document.getElementById("title").textContent = JOB.title;
+
+function el(tag, attrs, text) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const buttons = document.getElementById("buttons");
+function showApplied() {
+  buttons.innerHTML = "";
+  buttons.appendChild(el("span", {id: "already-applied", class: "already-applied"}, "Applied"));
+}
+if (JOB.state === "applied") showApplied();
+else if (JOB.state === "company_site")
+  buttons.appendChild(el("button", {id: "company-site-button", type: "button"}, "Apply on company site"));
+else {
+  const b = el("button", {id: "apply-button", class: "apply-button", type: "button"}, "Apply");
+  b.onclick = apply;
+  buttons.appendChild(b);
+}
+
+function applied() {
+  window.__submitted = true; window.__submits++;
+  document.getElementById("toast").textContent = `Applied to "${JOB.title}"`;
+  fetch("https://www.naukri.com/__applied?job=" + JOB.id,
+        {method: "POST", body: JSON.stringify(window.__answers)});
+  showApplied();
+}
+
+let step = 0, drawer = null, list = null, widget = null;
+function apply() {
+  window.__applyClicks++;
+  if (!JOB.flow.length) { setTimeout(applied, 300); return; }
+  openDrawer(); step = 0;
+  bot("Hi Jane, thank you for showing interest. Kindly answer all the recruiter's questions " +
+      "to successfully apply for the job.");
+  setTimeout(ask, 400);
+}
+function openDrawer() {
+  drawer = el("div", {id: "_x1ChatbotContainer", class: "_chatBotContainer"});
+  drawer.innerHTML = `<div class="chatbot_Drawer chatbot_right"><div class="chatbot_DrawerContentWrapper">
+    <div class="chatbot_Nav"><div class="crossIcon chatBot chatBot-ic-cross">&times;</div></div>
+    <div class="chatbot_MessageContainer"><ul class="list"></ul>
+      <div class="footerWrapper"><div class="footerInputBoxWrapper"><div class="chatbot_SendMessageContainer">
+        <div class="chatbot_InputContainer"><div class="textAreaWrapper">
+          <div class="textArea" contenteditable="true" data-placeholder="Type message here..."></div>
+        </div></div></div></div></div></div>
+    <div class="sendMsgbtn_container"><div class="send"><div class="sendMsg">Save</div></div></div>
+    <form><input class="chatbot_Uploader" type="file"></form></div></div>`;
+  document.body.appendChild(drawer);
+  list = drawer.querySelector("ul.list");
+  drawer.querySelector(".crossIcon").onclick = () => { drawer.remove(); drawer = null; window.__closed++; };
+  drawer.querySelector(".sendMsgbtn_container").onclick = save;
+  drawer.querySelector(".sendMsg").style.pointerEvents = "none";  // the wrapper takes the clicks
+}
+function bot(text) {
+  const li = el("li", {class: "botItem chatbot_ListItem"});
+  li.innerHTML = '<div class="botMsg msg "><div><span></span></div></div>';
+  li.querySelector("span").textContent = text;
+  list.appendChild(li);
+}
+function user(text) {
+  const li = el("li", {class: "chatbot_ListItem userItem"});
+  li.innerHTML = '<div class="userMsg"><span></span></div>';
+  li.querySelector("span").textContent = text;
+  list.appendChild(li);
+}
+function ask() {
+  const s = JOB.flow[step];
+  bot(s.q);
+  const box = drawer.querySelector(".textArea");
+  box.textContent = "";
+  box.parentElement.style.display = (s.type === "text" || s.type === "upload") ? "" : "none";
+  box.oninput = s.maxlength ? () => {
+    if (box.innerText.length > s.maxlength) box.innerText = box.innerText.slice(0, s.maxlength);
+  } : null;
+  setTimeout(() => {  // the widget renders a beat after its question
+    const host = list.lastChild;
+    if (s.type === "radio") {
+      widget = el("div", {class: "singleselect-radiobutton-container"});
+      s.options.forEach((o, i) => {
+        const w = el("div", {class: "ssrc__radio-btn-container"});
+        w.append(el("input", {type: "radio", name: "r" + step, id: `r${step}_${i}`, value: o}),
+                 el("label", {for: `r${step}_${i}`, class: "ssrc__label"}, o));
+        widget.appendChild(w);
+      });
+      host.appendChild(widget);
+    } else if (s.type === "checkbox") {
+      widget = el("div", {class: "multicheckboxes-container"});
+      s.options.forEach((o, i) => widget.append(
+        el("input", {type: "checkbox", class: "mcc__checkbox", id: `c${step}_${i}`, value: o}),
+        el("label", {for: `c${step}_${i}`, class: "mcc__label"}, o)));
+      host.appendChild(widget);
+    } else if (s.type === "chips") {
+      widget = el("div", {class: "chatbot_Chips chatbot_ChipsInRow"});
+      s.options.forEach(o => {
+        const c = el("div", {class: "chatbot_Chip chipInRow"}, o);
+        c.onclick = () => answered(o);
+        widget.appendChild(c);
+      });
+      host.appendChild(widget);
+    } else widget = null;
+    if (s.optional) {
+      const sk = el("div", {class: "skipWrapper"});
+      sk.innerHTML = '<span class="chatBot-skip">Skip this question</span>';
+      sk.onclick = () => answered(null);
+      host.appendChild(sk);
+    }
+  }, 250);
+}
+function current() {
+  const s = JOB.flow[step];
+  if (s.type === "text") return drawer.querySelector(".textArea").innerText.trim() || null;
+  if (s.type === "upload") {
+    const f = drawer.querySelector("input[type=file]").files[0];
+    return f ? f.name : null;
+  }
+  if (!widget) return null;
+  if (s.type === "radio") { const c = widget.querySelector("input:checked"); return c ? c.value : null; }
+  if (s.type === "checkbox") {
+    const c = [...widget.querySelectorAll("input:checked")].map(x => x.value);
+    return c.length ? c.join("; ") : null;
+  }
+  return null;
+}
+function save() { const v = current(); if (v != null) answered(v); }
+function answered(v) {
+  const s = JOB.flow[step];
+  window.__answers.push({q: s.q, a: v});
+  if (widget) widget.remove();
+  widget = null;
+  const sk = list.querySelector(".skipWrapper");
+  if (sk) sk.remove();
+  user(v == null ? "Skipped" : v);
+  step++;
+  if (step >= JOB.flow.length) {
+    setTimeout(() => { if (drawer) { drawer.remove(); drawer = null; } applied(); }, 300);
+    return;
+  }
+  setTimeout(ask, 400);
+}
+</script>
+</body>
+</html>

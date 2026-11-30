@@ -13,6 +13,7 @@ graph TD;
 	read_form(read_form)
 	tailor(tailor)
 	answers(answers)
+	answers_again(answers_again)
 	fill_form(fill_form)
 	prepare(prepare)
 	approve(approve)
@@ -23,6 +24,7 @@ graph TD;
 	__end__([<p>__end__</p>]):::last
 	__start__ --> load_job;
 	answers --> fill_form;
+	answers_again --> fill_form;
 	approve -.-> record;
 	approve -.-> submit;
 	check_sent --> record;
@@ -38,6 +40,7 @@ graph TD;
 	review -.-> read_form;
 	review -.-> record;
 	review -.-> tailor;
+	submit -.-> answers_again;
 	submit -.-> check_sent;
 	submit -.-> fill_form;
 	submit -.-> record;

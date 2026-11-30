@@ -40,6 +40,5 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [032](ADR-032-portal-forms-read-from-the-page.md) | **Other ATS forms read from the page** by code: field keys, labels in the accessible-name order and the field's own block, same-site only | M6c |
 | [033](ADR-033-form-agent-constrained-reader.md) | **The form agent reads, never fills**: read-only tools, snippet ids instead of text, every claim checked, call limits | M6c |
 | [034](ADR-034-handoff-to-you.md) | **Hand-off to you** for forms nothing here should fill; your "applied" recorded as a confirmed attempt | M6c |
-| [032](ADR-032-portal-forms-read-from-the-page.md) | **Other ATS forms read from the page** by code: field keys, labels in the accessible-name order and the field's own block, same-site only | M6c |
-| [033](ADR-033-form-agent-constrained-reader.md) | **The form agent reads, never fills**: read-only tools, snippet ids instead of text, every claim checked, call limits | M6c |
-| [034](ADR-034-handoff-to-you.md) | **Hand-off to you** for forms nothing here should fill; your "applied" recorded as a confirmed attempt | M6c |
+| [035](ADR-035-naukri-scan-in-the-browser.md) | **Naukri searched in your logged-in Chrome** as a site source in discover: its own node, an idle timeout with heartbeats, a posting saved only with its full description | M7 |
+| [036](ADR-036-naukri-apply-after-approval.md) | **Naukri: approval before the Apply click**; the drawer answered only from your approved answers, rules and saved answers; any other question closes it before its Save (checked live: nothing sent) and comes back to you | M7 |

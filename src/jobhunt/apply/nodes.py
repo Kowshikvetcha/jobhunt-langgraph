@@ -35,12 +35,20 @@ from jobhunt.core.browser import snapshot
 from jobhunt.core.budget import BudgetExceeded
 from jobhunt.core.context import AppContext, get_services
 from jobhunt.core.jobs import utc_now
+from jobhunt.discover.sources import naukri as naukri_site
 from jobhunt.tailor.graph import graph as tailor_graph
 from jobhunt.tailor.resume import relpath, safe_name
 
-# ATS whose application forms the project fills: Greenhouse (M6a) and the
-# generic portal filler (M6c). Anything else is handed to you.
-SUPPORTED_CHANNELS = {"greenhouse", *portal.PORTAL_ATS}
+# ATS whose application forms the project fills: Greenhouse (M6a), the
+# generic portal filler (M6c) and Naukri's Apply button (M7). Anything else is
+# handed to you.
+SUPPORTED_CHANNELS = {"greenhouse", "naukri", *portal.PORTAL_ATS}
+
+# What the approval says about a Naukri job: its questions come after Apply.
+NAUKRI_NOTE = ("Naukri shows its questions only after Apply. Approving clicks Apply; each "
+               "question is then answered only from your approved answers, rules over "
+               "data/facts.toml or your saved answers. Any other question closes the "
+               "drawer before its Save (nothing is sent) and comes back to you.")  # fmt: skip
 
 
 def packet_hash(packet: dict[str, Any]) -> str:
@@ -140,6 +148,8 @@ async def read_form(state: ApplicationState, runtime: Runtime[AppContext]) -> di
     # edge read_form -> answers): for these forms the page itself is the list
     # of questions. It opens the page and never types, so it is safe to repeat.
     channel, job = state["channel"], state["job"]
+    if channel == "naukri":
+        return await _read_naukri(state, runtime)
     if channel not in portal.PORTAL_ATS:
         # Greenhouse: its API lists the questions. Handoff: there is no filler.
         return {"events": [f"{utc_now()} read_form: not needed ({channel})"]}
@@ -186,6 +196,63 @@ async def read_form(state: ApplicationState, runtime: Runtime[AppContext]) -> di
     }
     if reading["status"] in ("handoff", "refused"):
         update["channel"] = "handoff"  # you apply by hand; the reason goes with it
+    return update
+
+
+NAUKRI_HANDOFF = {
+    "company_site": "Naukri sends this job to the company's own site ('Apply on company "
+    "site'); its link appears only after a click, which is not made before your approval. "
+    "Apply there by hand",
+    "applied": "Naukri already shows this job as applied (by you, or before this project)",
+    "unknown": "the Naukri job page shows no Apply button",
+}
+
+
+async def _read_naukri(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
+    """Naukri (M7): open the job page in your automation Chrome and see what it
+    offers. Nothing is clicked; the questions come only after Apply."""
+    job, services = state["job"], await get_services(runtime)
+    settings = services.settings
+    url = job.get("url") or ""
+    job_id = job.get("ats_job_id") or naukri_site.job_id_from_url(url)
+    prior = state.get("reading") or {}
+    if not settings.naukri.enabled:
+        reading = {"status": "handoff", "url": url, "source": "naukri",
+                   "reason": "Naukri is switched off ([naukri] enabled = false)"}  # fmt: skip
+    elif services.browser is None:
+        reading = {"status": "unavailable", "url": url, "reason": "no browser configured"}
+    else:
+        stamp = utc_now().replace(":", "").replace("-", "")[:15]
+        shot = settings.paths.artifacts / "forms" / safe_name(state["job_id"]) / stamp / "job.png"
+        snaps = settings.paths.artifacts / "snapshots"
+        async with services.browser.page(attach=True) as page:
+            try:
+                st, _ = await naukri_site.open_posting(page, url, job_id)
+                await asyncio.to_thread(shot.parent.mkdir, parents=True, exist_ok=True)
+                await page.screenshot(path=str(shot), timeout=10_000)
+            except Exception as exc:
+                await snapshot(page, snaps, state["job_id"], "read_error", note=str(exc)[:300],
+                               keep_days=settings.browser.snapshot_keep_days)  # fmt: skip
+                raise
+        if st["problem"]:
+            # A login page or a bot check: stop the run; `jobhunt continue` once
+            # you have dealt with it in the automation Chrome.
+            raise RuntimeError(st["problem"])
+        reading = {"url": url, "source": "naukri",
+                   "screenshot": relpath(shot, settings.paths.root)}  # fmt: skip
+        if st["state"] == "apply":
+            # Questions met in an earlier try of THIS thread stay (M7 loop).
+            reading.update(status="read", questions=list(prior.get("questions") or []))
+        elif st["state"] == "closed":
+            reading.update(status="closed", reason="the posting is no longer on Naukri")
+        else:
+            reading.update(status="handoff", reason=NAUKRI_HANDOFF[st["state"]])
+    detail = reading.get("reason") or "Apply button ready"
+    update: dict[str, Any] = {"reading": reading,
+                              "events": [f"{utc_now()} read_form: naukri {reading['status']} "
+                                         f"({detail})"]}  # fmt: skip
+    if reading["status"] == "handoff":
+        update["channel"] = "handoff"
     return update
 
 
@@ -252,6 +319,13 @@ async def fill_form(state: ApplicationState, runtime: Runtime[AppContext]) -> di
     if channel != "greenhouse" and reading.get("status") != "read":
         return _form_skip(reading.get("status") or "unavailable",
                           reading.get("reason") or "the form was not read")  # fmt: skip
+    if channel == "naukri":
+        # LEARN: nothing to fill before your approval: the questions come after
+        # Apply, and the Apply click may itself be the application (ADR-036).
+        form = {"status": "ready", "url": state["job"].get("url"), "read_by": "Naukri",
+                "reason": NAUKRI_NOTE, "screenshot": reading.get("screenshot")}  # fmt: skip
+        line = f"{utc_now()} form: ready (Naukri: questions after Apply)"
+        return {"form": form, "events": [line]}
     tailored = state.get("tailored") or {}
     if not tailored.get("pdf"):
         why = tailored.get("pdf_error") or tailored.get("reason") or tailored.get("status")
@@ -337,6 +411,9 @@ async def prepare(state: ApplicationState) -> dict:
 def route_after_prepare(state: ApplicationState) -> Literal["approve", "handoff", "record"]:
     # You chose to give up at the questions pause: nothing left to approve.
     if state["answers"].get("status") == "abandoned":
+        return "record"
+    # The posting is gone (M7: an expired Naukri job): nothing to apply to.
+    if (state.get("form") or {}).get("status") == "closed":
         return "record"
     # No filler for this form: you apply by hand (M6c).
     if (state.get("form") or {}).get("status") == "handoff":
@@ -455,6 +532,8 @@ async def record(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
     elif outcome is None and state.get("handoff"):
         outcome = await _record_handoff(state, runtime)
         note = state["handoff"].get("note", "")
+    elif outcome is None and (state.get("form") or {}).get("status") == "closed":
+        outcome = {"status": "posting_closed", "submitted": False}
     elif outcome is None:  # rejected before submit
         where = "review" if state.get("review", {}).get("decision") == "reject" else "approval"
         source = state.get("review") if where == "review" else state.get("approval")

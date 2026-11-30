@@ -162,3 +162,28 @@ enabled = true
 role = "fast"                 # model role from config/models.toml
 max_model_calls = 8           # then it stops: the form is handed to you
 max_tool_calls = 20
+
+[naukri]
+# Naukri (M7, ADR-035/036): searched by `jobhunt discover` and applied to in
+# your logged-in automation Chrome ([browser] cdp_url; start it with its own
+# --user-data-dir and --remote-debugging-port=9222 and log in to Naukri there).
+# Naukri always uses that Chrome, whatever [browser] mode says. Put your
+# keywords and cities in data/preferences.toml and set enabled = true there.
+enabled = false
+keywords = []                 # e.g. ["data engineer", "machine learning engineer"]
+cities = []                   # e.g. ["pune", "bengaluru"]
+experience = 0                # Naukri's experience filter in years; 0 = none
+search_urls = []              # full search URLs; if set, used instead of keywords x cities
+max_age_days = 3              # older postings are not saved
+pages_per_run = 12            # search pages per run (rotated daily: each gets its turn)
+max_new_per_run = 40          # postings opened per run to read the full description
+page_delay_seconds = [4, 9]   # random pause between search pages
+job_delay_seconds = [2, 4]    # random pause between postings
+scan_idle_seconds = 180       # the scan stops if no page loads for this long
+scan_max_minutes = 40         # ... or after this long in all
+# Applying: after your approval the Apply button is clicked; questions Naukri
+# asks then are answered ONLY from your approved answers, rules over
+# data/facts.toml and your saved answers. Any other question closes the drawer
+# before its last Save (nothing is sent), is asked of you, and you approve again.
+drawer_max_steps = 12
+drawer_wait_seconds = 10

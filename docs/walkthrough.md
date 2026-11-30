@@ -46,6 +46,11 @@ flowchart LR
   from the page itself, so the answers subgraph gets the real questions; a
   **form agent** (`create_agent`, read-only tools) helps only where code
   cannot name a field, and a **hand-off** pause covers the forms you fill yourself.
+- **Naukri** (M7) is searched in your logged-in Chrome by its own discover node
+  (an idle timeout with heartbeats), and applied to after your approval: the
+  recruiter's questions appear only after Apply, so they are answered only from
+  what you approved, your facts or your saved answers; any other question
+  closes the drawer before its Save and comes back to you.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -396,7 +401,62 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
    tailored résumé; `jobhunt done <#> applied|skipped` (`driver.answer_handoff`)
    resumes it, and `record` → `_record_handoff()` → `attempts.record_manual()`.
 
-## 12. Cross-cutting pieces
+## 12. Naukri: a search in your browser, and an Apply after your approval (M7)
+
+The scan is in [discover/sources/naukri.py](../src/jobhunt/discover/sources/naukri.py)
+and `scan_site` ([discover/nodes.py](../src/jobhunt/discover/nodes.py)); the
+drawer in [apply/channels/naukri.py](../src/jobhunt/apply/channels/naukri.py);
+the protocol in `_apply_on_naukri` ([apply/submit.py](../src/jobhunt/apply/submit.py)).
+
+**Discover** (`jobhunt discover`, `[naukri] enabled`):
+
+1. **`plan_sources`** adds `site:naukri` (`registry.site_source`), and
+   **`dispatch`** sends it to `scan_site` while boards and feeds go to
+   `fetch_source`: one fan-out, two nodes, each with its own policies.
+2. **`scan_site`** opens our tab in your automation Chrome
+   (`browser.page(attach=True)`) and calls `naukri.scan()`:
+   `search_urls()` (keywords x cities, `experience`, `jobAge`), `rotate()` by
+   day of year, `pages_per_run`; per page: `goto` → `page_problem()` (login
+   page, bot check: stop with the reason) → `parse_cards()` (the ported
+   `_CardParser`, ages incl. weeks and months, `posted_at` as a date) → fresh
+   cards only → `JobsRepo.text_lengths()` → known postings refreshed, new ones
+   opened (`open_posting()`: `job_page()` + `read_jd()`) up to
+   `max_new_per_run` → `upsert_postings()` per page. A new posting is saved
+   only with its description.
+3. **Progress:** `runtime.heartbeat()` after each page (the node's
+   `TimeoutPolicy(idle_timeout=..., refresh_on="heartbeat")`) and
+   `runtime.stream_writer({...})`, which the CLI prints from
+   `stream_mode=["updates", "custom"]`.
+
+**An application** (`jobhunt apply naukri:<id> [--live]`):
+
+1. **`load_job`**: `ats == "naukri"` → channel `naukri`.
+2. **`read_form`** → `_read_naukri()`: the job page in your Chrome →
+   `job_page()`: `apply` → a reading with the questions met in earlier tries
+   (none at first) and a screenshot; `company_site` / `applied` → channel
+   `handoff` with the reason (nothing clicked); `closed` → the thread will end
+   `posting_closed`; a login page or bot check → the run stops.
+3. **`answers`**: `collect_questions` takes `reading["questions"]`
+   (`question_source`: "Naukri's drawer").
+4. **`fill_form`**: form `ready` with `NAUKRI_NOTE` (what Approve will do);
+   **`prepare`** and **`approve`** as for any form.
+5. **`submit`** (live, `approve --submit`): the M6b gates (no Gmail gate),
+   `claim`, then `_apply_on_naukri()`: `reread()` (must offer Apply) →
+   `mark_clicked` → `click_apply()` → `run_drawer(page, answer, ...)`.
+   `run_drawer` loops: `wait_next()` (the first NEW recruiter message, stable
+   for two polls) → the résumé step (`set_input_files`, the tailored PDF) or
+   `answer(question)` from `_drawer_answerer()` (your approved answer to that
+   question → `rules_then_bank()`; never an LLM) → `write()` → `landed()`
+   (read back) → `click_save()`; an optional question nothing answers is
+   skipped.
+6. **The end:** "Applied to ..." (or the page's Applied badge) → `confirmed`.
+   Stopped before a Save → `reread()`: offers Apply → `attempts.withdrawn()`;
+   if the stop was a question nothing may answer → outcome `new_questions`,
+   the question joins `reading`, and `route_after_submit` → **`answers_again`**
+   (the same subgraph, a second node) → `fill_form` → `prepare` → `approve`.
+   Anything unclear → `submit_unconfirmed` → `check_sent`.
+
+## 13. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -411,9 +471,9 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
 | Live submits | [core/attempts.py](../src/jobhunt/core/attempts.py) | write-ahead attempt rows on a `synchronous=FULL` connection; SQLite refuses a second blocking attempt per job |
 | Gmail | [core/gmail.py](../src/jobhunt/core/gmail.py) | a health gate before submits; security codes anchored after "security code", company-checked |
 | The form agent | [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) | the one agent: read-only tools, structured answer of keys and snippet ids, every claim checked; only where code cannot read a form |
-| The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach; snapshots on failure |
+| The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach (Naukri always attaches); snapshots on failure |
 
-## 13. How it is tested
+## 14. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -439,7 +499,11 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
   control, plus the shapes found on real Lever and Workable forms) and
   [portal_hidden.html](../tests/fixtures/portal_hidden.html) (a form behind
   a button, with an injection attempt): [test_portal_form.py](../tests/test_portal_form.py),
-  [test_portal_flow.py](../tests/test_portal_flow.py). Skipped
+  [test_portal_flow.py](../tests/test_portal_flow.py). Naukri (M7):
+  [tests/naukri_site.py](../tests/naukri_site.py) is a fake naukri.com (search
+  pages, job pages that remember an application, a scripted question drawer
+  built from Naukri's own markup) for [test_naukri_source.py](../tests/test_naukri_source.py)
+  and [test_naukri_flow.py](../tests/test_naukri_flow.py). Skipped
   where Chrome is not installed.
 - **Agents:** `FormReaderModel` (tests/fakes.py) is a fake model that decides
   from the tool results it gets, so a test does not depend on snippet
@@ -453,7 +517,7 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 14. Where to change things
+## 15. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -476,9 +540,12 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
 | see what a real form looks like to the reader | `portal.read_form()` on its URL (read-only) | add what you find to `tests/fixtures/portal_form.html` |
 | stop using the form agent | `[form_agent] enabled = false` in `data/preferences.toml` | such forms are handed to you |
 | record a job you applied to yourself | `jobhunt done <#> applied` (a hand-off) | `jobhunt attempts` |
+| search Naukri | `[naukri] enabled`, `keywords`, `cities` in `data/preferences.toml`; your automation Chrome logged in | `jobhunt doctor`, `jobhunt discover --only site:naukri` |
+| answer a Naukri question without being asked | `data/facts.toml` (e.g. `relocate_yes`, `[skills.years]`) or `jobhunt answers add "<question>" "<answer>"` | the next drawer uses it |
+| change how the drawer is read | `READ_JS`, `wait_next`, `write` in `apply/channels/naukri.py` | the same widget in `tests/fixtures/naukri_job.html` and a test in `test_naukri_flow.py` |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 15. Suggested reading order
+## 16. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -506,6 +573,9 @@ the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
 9. [apply/channels/portal.py](../src/jobhunt/apply/channels/portal.py), then
    [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) and
    [tests/test_form_agent.py](../tests/test_form_agent.py).
-10. [core/context.py](../src/jobhunt/core/context.py) and
+10. [discover/sources/naukri.py](../src/jobhunt/discover/sources/naukri.py),
+   then [apply/channels/naukri.py](../src/jobhunt/apply/channels/naukri.py) and
+   `_apply_on_naukri` in [apply/submit.py](../src/jobhunt/apply/submit.py).
+11. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-11. Any test file next to what you just read.
+12. Any test file next to what you just read.

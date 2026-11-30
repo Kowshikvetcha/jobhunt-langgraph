@@ -7,10 +7,15 @@
                    -> 'submit_unconfirmed' clicked, but no confirmation seen
                    -> 'not_sent'          refused before the click (nothing sent)
     resolve()      -> 'confirmed' / 'not_sent'   your answer to "did it go through?"
+    withdrawn()    -> 'not_sent'          Naukri only (M7, ADR-036): the question
+                                          drawer was closed before its last Save AND
+                                          the job page shows "Apply" again
 
 Rules:
 * A clicked attempt is never "failed": after the click, every error means
-  "unconfirmed", and only you can turn that into confirmed or not_sent.
+  "unconfirmed", and only you can turn that into confirmed or not_sent. The
+  one exception is withdrawn(), which needs the site's own evidence: the job
+  page offering "Apply" again, read after the drawer was closed.
 * 'not_sent' is the only end state that does not block the job: a refused or
   never-clicked try may be retried; a confirmed job is never applied to again.
 * A 'started' attempt older than `stale_started_minutes` never clicked (the
@@ -148,6 +153,21 @@ class AttemptStore:
             )
         if cur.rowcount != 1:
             raise ValueError(f"attempt #{attempt_id} cannot become {status} from its status")
+
+    def withdrawn(self, attempt_id: int, evidence: str) -> None:
+        """A Naukri drawer closed before its last Save, and the job page offers
+        "Apply" again: Naukri itself says nothing was sent (ADR-036). Only from
+        'submit_clicked', and only with that evidence written down."""
+        if not evidence.strip():
+            raise ValueError("withdrawn() needs the page's evidence")
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE attempts SET status = 'not_sent', finished_at = ?, detail = ? "
+                "WHERE id = ? AND status = 'submit_clicked'",
+                (utc_now(), f"withdrawn before the last Save: {evidence}"[:900], attempt_id),
+            )
+        if cur.rowcount != 1:
+            raise ValueError(f"attempt #{attempt_id} is not a recorded click to withdraw")
 
     def resolve(self, attempt_id: int, status: str, note: str = "") -> None:
         """Your answer to "did it go through?" — only for clicked, unconfirmed attempts."""

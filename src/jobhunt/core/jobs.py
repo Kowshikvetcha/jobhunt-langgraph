@@ -213,6 +213,23 @@ class JobsRepo:
             ).fetchone()
         return row["jd"] if row else ""
 
+    def text_lengths(self, job_ids: Iterable[str]) -> dict[str, int]:
+        """{job id: length of its saved description} for the ids already known
+        (unknown ids are absent; a known job without a description has 0)."""
+        ids = list(dict.fromkeys(job_ids))
+        out: dict[str, int] = {}
+        with self._lock:
+            for i in range(0, len(ids), 500):
+                chunk = ids[i : i + 500]
+                marks = ",".join("?" * len(chunk))
+                rows = self._conn.execute(
+                    "SELECT j.id, COALESCE(length(t.jd), 0) AS n FROM jobs j "
+                    f"LEFT JOIN job_texts t ON t.job_id = j.id WHERE j.id IN ({marks})",
+                    chunk,
+                ).fetchall()
+                out.update({r["id"]: r["n"] for r in rows})
+        return out
+
     def new_job_texts(self, run_id: str, hints: Iterable[str]) -> list[tuple[str, str]]:
         """(job id, url + JD text) for jobs first seen in this run whose text
         mentions any of `hints` (cheap SQL pre-filter for link extraction)."""

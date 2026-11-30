@@ -18,6 +18,8 @@ flowchart LR
     submit -- "confirmed / refused / dry run" --> record
     submit -. "clicked, no confirmation" .-> check_sent{{"check_sent (pause)"}} --> record
     submit -. "form changed since approval" .-> fill_form
+    submit -. "Naukri asked a new question" .-> answers_again[["answers_again (subgraph)"]]
+    answers_again --> fill_form
     approve -- "reject" --> record
     record --> E((END))
 ```
@@ -26,7 +28,7 @@ A checkpointer is REQUIRED (interrupts save the thread), and the answers
 subgraph needs a Store (the bank of your answers). The CLI compiles with
 AsyncSqliteSaver + AsyncSqliteStore (apply/driver.py); Studio supplies its own.
 Chapters: docs/learn/07-checkpoints-threads.md, 08-interrupts.md, 09-store-memory.md,
-10-subgraphs.md, 13-side-effects.md, 14-agents.md
+10-subgraphs.md, 13-side-effects.md (Naukri, M7), 14-agents.md
 """
 
 from __future__ import annotations
@@ -57,8 +59,8 @@ from jobhunt.core.context import AppContext
 # can wait for days; when nodes change between milestones, this says which
 # graph a paused thread was started with. v2: the answers subgraph (M4);
 # v3: the tailor subgraph (M5); v4: fill_form (M6a); v5: live submit (M6b);
-# v6: read_form + the form agent, handoff (M6c).
-GRAPH_VERSION = "application-v6"
+# v6: read_form + the form agent, handoff (M6c); v7: Naukri, answers_again (M7).
+GRAPH_VERSION = "application-v7"
 
 
 def build() -> StateGraph:
@@ -71,6 +73,13 @@ def build() -> StateGraph:
     # checkpointer: inside a checkpointed parent it is saved in the parent's
     # thread, and an interrupt inside it pauses the parent (chapter 10).
     builder.add_node("answers", build_answers().compile())
+    # LEARN: the SAME subgraph under a second name. When Naukri asks a new
+    # question after Apply (M7), the thread must answer it and come back to
+    # your approval. Routing back into "answers" would not work: its way out is
+    # the JOIN with tailor, and a join fires once both have finished SINCE it
+    # last fired — tailor will not run again, so fill_form would wait forever.
+    # A second node with a plain edge to fill_form has no such wait.
+    builder.add_node("answers_again", build_answers().compile())
     builder.add_node("fill_form", fill_form)
     builder.add_node("prepare", prepare)
     builder.add_node("approve", approve)
@@ -94,8 +103,9 @@ def build() -> StateGraph:
     builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "handoff", "record"])
     builder.add_edge("handoff", "record")
     builder.add_conditional_edges("approve", route_after_approve, ["submit", "record"])
-    builder.add_conditional_edges("submit", route_after_submit,
-                                  ["check_sent", "fill_form", "record"])  # fmt: skip
+    after_submit = ["check_sent", "fill_form", "answers_again", "record"]
+    builder.add_conditional_edges("submit", route_after_submit, after_submit)
+    builder.add_edge("answers_again", "fill_form")
     builder.add_edge("check_sent", "record")
     builder.add_edge("record", END)
     return builder

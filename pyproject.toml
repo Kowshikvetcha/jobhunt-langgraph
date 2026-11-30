@@ -23,6 +23,8 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn>=0.34",
     "httpx>=0.28",
+    # --- Gmail: security codes after a submit (M6b), the tracker (M8) ---
+    "google-api-python-client>=2.150",
 ]
 
 [project.scripts]

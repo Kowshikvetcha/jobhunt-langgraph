@@ -24,6 +24,9 @@ from jobhunt.core.services import Services, adefault_services
 class AppContext:
     # "dry_run": never performs irreversible actions (submits). Default everywhere.
     mode: Literal["dry_run", "live"] = "dry_run"
+    # True only for a run YOU started to submit (`approve --submit`, `continue
+    # --submit`). The daily runner never sets it (ADR-030).
+    allow_submit: bool = False
     # Injected dependencies; typed Any so LangGraph Studio can render the schema.
     services: Any = field(default=None, repr=False)
     # core.http.HttpClient for this run (the CLI opens and closes it).

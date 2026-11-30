@@ -35,3 +35,5 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [027](ADR-027-reversible-masking.md) | **Reversible masking** (numbered placeholders) for text an LLM rewrites; résumé header never sent | M5 |
 | [028](ADR-028-browser-layer.md) | **Form browser** as an injected provider: launch by default, CDP attach for logged-in sites, one cross-process lock, failure snapshots | M6a |
 | [029](ADR-029-greenhouse-dry-run-fill.md) | **Greenhouse dry-run fill**: approved answers only, everything read back (fail closed), unplanned required fields reported, the form as read back in the packet | M6a |
+| [030](ADR-030-live-submit-protocol.md) | **Live submit at most once**: write-ahead attempts, a partial unique index, gates before the claim, a refill that must match, unknowns resolved by you | M6b |
+| [031](ADR-031-gmail-security-codes.md) | **Gmail security codes**: a configured token, anchored extraction, company check, errors propagate | M6b |

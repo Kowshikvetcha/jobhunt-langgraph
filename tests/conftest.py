@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from jobhunt.core.applications import ApplicationStore
+from jobhunt.core.attempts import AttemptStore
 from jobhunt.core.budget import BudgetTracker
 from jobhunt.core.db import open_domain_db
 from jobhunt.core.jobs import JobsRepo
@@ -54,6 +55,7 @@ def make_services(home: Path):
             jobs=jobs,
             triage=TriageStore(jobs),
             applications=ApplicationStore(open_domain_db(home / "state" / "jobhunt.db")),
+            attempts=AttemptStore(open_domain_db(home / "state" / "jobhunt.db")),
         )
 
     return _make

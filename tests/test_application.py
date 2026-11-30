@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from jobhunt.apply import driver
 from jobhunt.apply import graph as graph_module
 from jobhunt.apply.driver import Finished, open_graph, thread_config
-from jobhunt.apply.nodes import submit
+from jobhunt.apply.submit import submit
 from jobhunt.core.applications import AlreadyOpen, Busy
 from tests.fakes import BagOfWordsEmbeddings
 
@@ -233,7 +233,8 @@ async def test_submit_is_live_only_if_thread_and_run_both_say_so():
 
     assert await outcome("dry_run", "live") == "approved_dry_run"
     assert await outcome("live", "dry_run") == "approved_dry_run"
-    assert await outcome("live", "live") == "not_submitted"  # real submit arrives in M6b
+    # live and live, but no applications row to track an attempt: refused (M6b)
+    assert await outcome("live", "live") == "refused"
     changed = {**base, "mode": "live", "packet_hash": "other"}
     runtime = SimpleNamespace(context=SimpleNamespace(mode="live"))
     assert (await submit(changed, runtime))["outcome"]["status"] == "refused"

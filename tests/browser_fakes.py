@@ -26,8 +26,10 @@ import pytest
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def form_html(extra: str = "") -> str:
+def form_html(extra: str = "", submit_mode: str = "") -> str:
     html = (FIXTURES / "greenhouse_form.html").read_text(encoding="utf-8")
+    if submit_mode:
+        extra += f"<script>window.SUBMIT_MODE = {submit_mode!r};</script>"
     return html.replace("<!-- EXTRA -->", extra)
 
 
@@ -36,9 +38,10 @@ class FixtureBrowser:
         self.routes = routes
         self.pages: list[Any] = []  # every page handed out (to inspect afterwards)
         self.submitted: list[bool] = []  # window.__submitted when each page closed
+        self.submits: list[int] = []  # how many times Submit was pressed, per page
 
     @asynccontextmanager
-    async def page(self) -> AsyncIterator[Any]:
+    async def page(self, **_: Any) -> AsyncIterator[Any]:
         from playwright.async_api import async_playwright
 
         async with async_playwright() as pw:
@@ -61,8 +64,10 @@ class FixtureBrowser:
                 yield page
                 try:
                     self.submitted.append(bool(await page.evaluate("window.__submitted")))
+                    self.submits.append(int(await page.evaluate("window.__submits || 0")))
                 except Exception:
                     self.submitted.append(False)
+                    self.submits.append(0)
             finally:
                 await browser.close()
 

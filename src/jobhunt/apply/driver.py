@@ -114,7 +114,13 @@ async def _sync_row(services: Any, graph: Any, app: dict[str, Any]) -> None:
 
 
 async def _run(
-    services: Any, graph: Any, app: dict[str, Any], inputs: Any, http: Any = None
+    services: Any,
+    graph: Any,
+    app: dict[str, Any],
+    inputs: Any,
+    http: Any = None,
+    *,
+    allow_submit: bool = False,
 ) -> dict[str, Any]:
     store = services.applications
     owner = lease_owner()
@@ -129,7 +135,9 @@ async def _run(
             await graph.ainvoke(
                 inputs,
                 thread_config(app),
-                context=AppContext(services=services, mode=app["mode"], http=http),
+                context=AppContext(
+                    services=services, mode=app["mode"], http=http, allow_submit=allow_submit
+                ),  # fmt: skip
                 durability="sync",
             )
         except Exception as exc:
@@ -176,11 +184,14 @@ async def decide(
     *,
     packet_hash: str | None = None,
     http: Any = None,
+    allow_submit: bool = False,
 ) -> dict[str, Any]:
     """Resume a paused thread with your decision ("approve" or "reject").
 
     For an approval, `packet_hash` is the hash of the packet you were shown;
     by default the one the thread is waiting with (the CLI shows it first).
+    `allow_submit`: this approval may SUBMIT a live application (ADR-030); only
+    the CLI's `approve --submit` sets it, after you confirm.
     """
     app = await asyncio.to_thread(services.applications.get, app_id)
     if app["stage"] in TERMINAL_STAGES:
@@ -198,9 +209,26 @@ async def decide(
     value: dict[str, Any] = {"decision": decision, "note": note}
     if payload.get("kind") == "approve":
         value["packet_hash"] = payload["packet_hash"] if packet_hash is None else packet_hash
+    if payload.get("kind") == "check_sent":
+        raise NotWaiting(f"application #{app_id} asks whether it went through: "
+                         f"use `jobhunt sent {app_id} confirmed|not_sent`")  # fmt: skip
     # LEARN: Command(resume=value) answers the pending interrupt(); the paused
     # node runs again from its start and interrupt() returns `value`.
-    return await _run(services, graph, app, Command(resume=value), http)
+    return await _run(services, graph, app, Command(resume=value), http,
+                      allow_submit=allow_submit and decision == "approve")  # fmt: skip
+
+
+async def answer_sent(
+    services: Any, graph: Any, app_id: int, sent: str, note: str = ""
+) -> dict[str, Any]:
+    """Your answer to "did it go through?": "confirmed" or "not_sent"."""
+    app = await asyncio.to_thread(services.applications.get, app_id)
+    if app["stage"] in TERMINAL_STAGES:
+        raise Finished(f"application #{app_id} has ended ({app['outcome']})")
+    payload = await waiting_payload(graph, app)
+    if payload.get("kind") != "check_sent":
+        raise NotWaiting(f"application #{app_id} is waiting for your {payload.get('kind')}")
+    return await _run(services, graph, app, Command(resume={"sent": sent, "note": note}))
 
 
 async def answer_questions(
@@ -219,8 +247,11 @@ async def answer_questions(
     return await _run(services, graph, app, Command(resume={"answers": answers}), http)
 
 
-async def continue_(services: Any, graph: Any, app_id: int, *, http: Any = None) -> dict[str, Any]:
-    """Continue a thread that stopped on an error (or a crash) from its last checkpoint."""
+async def continue_(
+    services: Any, graph: Any, app_id: int, *, http: Any = None, allow_submit: bool = False
+) -> dict[str, Any]:
+    """Continue a thread that stopped on an error (or a crash) from its last checkpoint.
+    `allow_submit`: a live submit that stopped before its click may click now."""
     app = await asyncio.to_thread(services.applications.get, app_id)
     if app["stage"] in TERMINAL_STAGES:
         raise Finished(f"application #{app_id} has ended ({app['outcome']})")
@@ -229,7 +260,7 @@ async def continue_(services: Any, graph: Any, app_id: int, *, http: Any = None)
         raise NotWaiting(f"application #{app_id} is waiting for your decision, not stuck")
     # LEARN: invoking with None means "no new input: carry on from the last
     # checkpoint". Steps that already finished are not run again.
-    return await _run(services, graph, app, None, http)
+    return await _run(services, graph, app, None, http, allow_submit=allow_submit)
 
 
 # --------------------------------------------------------------------------

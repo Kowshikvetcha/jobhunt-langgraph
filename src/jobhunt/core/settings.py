@@ -166,11 +166,37 @@ class BrowserSettings(BaseModel):
     cdp_url: str = "http://127.0.0.1:9222"
     channel: str = "chrome"  # launch mode: "chrome" = installed Chrome; "" = Playwright's
     headless: bool = True  # launch mode only
+    # Live submits in launch mode: a VISIBLE window by default (bot checks score
+    # headless browsers worse, and you can watch the click). Dry runs use `headless`.
+    submit_headless: bool = False
     # Wait this long for another process to finish with the browser, then give up.
     lock_timeout_seconds: float = Field(120.0, ge=0)
     navigation_timeout_seconds: float = Field(90.0, gt=0)
     # Failure snapshots (screenshot + HTML) older than this are deleted.
     snapshot_keep_days: int = Field(14, ge=1)
+
+
+class SubmitSettings(BaseModel):
+    """Live submission (M6b, ADR-030). Every submit also needs your approval."""
+
+    # The master switch. false: an approved live application is NOT submitted
+    # (outcome "submit_disabled"). Set it to true in data/preferences.toml.
+    enabled: bool = False
+    # Unresolved "did it go through?" attempts allowed before submitting stops.
+    max_open_blockers: int = Field(2, ge=0)
+    # Refuse to submit when Gmail cannot be read (a security code may be emailed).
+    require_gmail: bool = True
+    confirm_timeout_seconds: float = Field(20.0, gt=0)
+    otp_timeout_seconds: float = Field(480.0, gt=0)
+    otp_poll_seconds: float = Field(8.0, gt=0)
+    # A 'started' attempt older than this never clicked (the click is recorded
+    # first): it is closed as not_sent so the job can be tried again.
+    stale_started_minutes: int = Field(30, ge=1)
+
+
+class GmailSettings(BaseModel):
+    # An authorized-user token file (gmail.readonly is enough). Empty: no Gmail.
+    token_path: str = ""
 
 
 class Paths(BaseModel):
@@ -256,6 +282,8 @@ class AppSettings(BaseModel):
     answers: AnswersSettings = AnswersSettings()
     tailor: TailorSettings = TailorSettings()
     browser: BrowserSettings = BrowserSettings()
+    submit: SubmitSettings = SubmitSettings()
+    gmail: GmailSettings = GmailSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

@@ -278,6 +278,9 @@ def approve(state: ApplicationState) -> dict:
         }
     return {
         "approval": {**answer.model_dump(), "at": utc_now()},
+        # A fresh decision: forget the outcome of an earlier round (a refill that
+        # found the form changed sends you back here).
+        "outcome": None,
         "events": [f"{utc_now()} approval: {answer.decision}"],
     }
 
@@ -286,39 +289,33 @@ def route_after_approve(state: ApplicationState) -> Literal["submit", "record"]:
     return "submit" if state["approval"]["decision"] == "approve" else "record"
 
 
-# --------------------------------------------------------------------------
-# submit: the only node that may ever have an irreversible effect
-# --------------------------------------------------------------------------
-async def submit(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
-    # Gate 1: the approval must be for the packet as it is NOW.
-    if state["approval"].get("packet_hash") != state["packet_hash"]:
-        return {"outcome": {"status": "refused", "reason": "approval does not match the packet"},
-                "events": [f"{utc_now()} submit refused: packet changed"]}  # fmt: skip
-    # Gate 2: live only if the THREAD was started live AND this run allows it.
-    live = state["mode"] == "live" and getattr(runtime.context, "mode", "dry_run") == "live"
-    if not live:
-        return {
-            "outcome": {"status": "approved_dry_run", "submitted": False},
-            "events": [f"{utc_now()} dry run: approved, nothing submitted"],
-        }
-    # M6b replaces this with the real, crash-safe submit.
-    return {
-        "outcome": {
-            "status": "not_submitted",
-            "submitted": False,
-            "reason": "live submission is built in M6b",
-        },  # fmt: skip
-        "events": [f"{utc_now()} live submit not built yet (M6b)"],
-    }
+# The "submit" and "check_sent" nodes live in apply/submit.py (M6b).
 
 
 # --------------------------------------------------------------------------
 # record: final outcome into the domain record
 # --------------------------------------------------------------------------
+async def _resolve_sent(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
+    """Your answer to "did it go through?" into the attempt row (safe to repeat)."""
+    sent, outcome = state["sent"], dict(state["outcome"])
+    services = await get_services(runtime)
+    aid = outcome.get("attempt_id")
+    if aid is not None and services.attempts is not None:
+        current = await asyncio.to_thread(services.attempts.get, aid)
+        if current["status"] in ("submit_clicked", "submit_unconfirmed"):
+            await asyncio.to_thread(services.attempts.resolve, aid, sent["sent"], sent["note"])
+    confirmed = sent["sent"] == "confirmed"
+    return {**outcome, "status": "submitted" if confirmed else "not_sent",
+            "submitted": confirmed, "confirmed_by": "you"}  # fmt: skip
+
+
 async def record(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
     outcome = state.get("outcome")
     note = ""
-    if outcome is None and state.get("answers", {}).get("status") == "abandoned":
+    if outcome is not None and outcome.get("status") == "unconfirmed" and state.get("sent"):
+        outcome = await _resolve_sent(state, runtime)
+        note = state["sent"].get("note", "")
+    elif outcome is None and state.get("answers", {}).get("status") == "abandoned":
         outcome = {"status": "rejected_at_questions", "submitted": False}
     elif outcome is None:  # rejected before submit
         where = "review" if state.get("review", {}).get("decision") == "reject" else "approval"

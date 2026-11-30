@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 6a (forms filled in a dry run).** Discover fetches every configured
+> **Status: Milestone 6b (live submit after approval).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -22,8 +22,11 @@ documented next to the code that uses it.
 > to your own wording (one round, $0.015, a one-page PDF on a real posting).
 > Then it fills the real Greenhouse form in a headless browser, reads every
 > field back and screenshots it, and your approval covers the form as read
-> back (15 of 15 fields on a live posting). Nothing is submitted yet: that is
-> M6b. See the
+> back (15 of 15 fields on a live posting). A live attempt is sent only when
+> you approve it with `--submit` and type the company name: the form is filled
+> again and must read back exactly what you approved, the click is recorded
+> before it is made, an emailed security code is read from Gmail, and anything
+> uncertain becomes a question to you, never a retry. See the
 > [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
@@ -77,6 +80,8 @@ uv run jobhunt pending                   # what waits for your decision
 uv run jobhunt review 1 --open           # the questions or packet behind #1 (--open: form screenshot)
 uv run jobhunt answer 1                  # answer its open questions (saved to your bank) (M4)
 uv run jobhunt approve 1                 # or: reject 1 --note "why"
+uv run jobhunt apply <job id> --live     # a LIVE attempt (M6b); approve it with --submit
+uv run jobhunt attempts                  # live submit attempts; `sent <#> confirmed|not_sent`
 uv run jobhunt answers list              # your answer bank; --search "notice period"
 uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)
@@ -104,6 +109,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [10 Subgraphs](docs/learn/10-subgraphs.md) | a compiled graph as a node, input/output schemas, a pause inside a subgraph, one batched interrupt |
 | [11 Workflow patterns](docs/learn/11-workflow-patterns.md) | the five patterns, evaluator-optimizer with cited drafts and rules before the judge, a subgraph called from a node, reversible masking |
 | [12 Browser nodes](docs/learn/12-browser-nodes.md) | the browser as a dependency, side effects in their own node, launch vs CDP attach, fail-closed read-back, testing with `page.route` |
+| [13 Side effects](docs/learn/13-side-effects.md) | at most once: write-ahead attempts, a partial unique index, permission in context vs mode in state, a human for the unknown |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

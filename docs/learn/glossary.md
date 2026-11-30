@@ -22,6 +22,10 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Fail closed** | When a check cannot confirm something, treat it as failing: a judge's missing verdict fails the item; a failing item reverts to your wording. (M5) |
 | **State mapping** | Calling a subgraph from inside a node and translating parent state to its input and its output back, when the two graphs share no keys. (M5) |
 | **Content-addressed** | Named by a hash of the content: a résumé's folder is its Markdown's SHA-256 prefix, so writing it again rewrites the same files. (M5) |
+| **At most once** | A side effect that may be skipped but never repeated: the click is recorded before it happens, and anything uncertain goes to a person instead of a retry. (M6b) |
+| **Write-ahead record** | Writing (durably) what you are about to do before doing it, so a crash in between leaves evidence. The `submit_clicked` row. (M6b) |
+| **Partial unique index** | A SQLite unique index with a `WHERE` clause: unique only among rows that match it — here, one *blocking* attempt per job. (M6b) |
+| **Attempt** (this repo) | One live submit try, in the `attempts` table: started, not_sent, submit_clicked, submit_unconfirmed, confirmed. (M6b) |
 | **Read-back** (this repo) | After filling a form, reading each field's value from the page and comparing it with what was approved; a field that cannot be read counts as wrong. (M6a) |
 | **Dry run** | Every step of an application except the irreversible one: the form is filled and read back, never submitted. Fixed per thread in `mode`. (M3, M6a) |
 | **Launch / attach** (this repo) | The two browser modes: start a fresh headless Chrome per form, or connect to the logged-in automation Chrome over CDP (Chrome DevTools Protocol). (M6a) |

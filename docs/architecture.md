@@ -10,7 +10,7 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | `jd_summary` (playground) | none | Learning graph: summarize a JD, judge loop | ✅ M0 |
 | `discover` | none (one-shot run) | Fan out over ATS boards and feeds (`Send`), persist postings in the map step, record per-source health, probe new boards found in job descriptions | ✅ M1 |
 | `triage` | none (one-shot run) | Title gate → rule gates → LLM fit facts (cached) → code verdict → judge on borderline (cached); verdicts in `triage` | ✅ M2 |
-| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ answers → **fill_form** (browser: fill + read back, never submit) → prepare → **approve pause** → submit (dry run) → record | ✅ M3, answers M4, tailor M5, fill M6a |
+| `application` | **one per job attempt** (`job:<id>:<n>`), checkpointed (`durability="sync"`) | load → (review pause) → tailor ∥ answers → **fill_form** (browser: fill + read back) → prepare → **approve pause** → **submit** (live only with `approve --submit`: gates, refill must match, write-ahead click, code from Gmail) → (check_sent pause) → record | ✅ M3, answers M4, tailor M5, fill M6a, submit M6b |
 | `tailor` (subgraph) | **called** from the application's `tailor` node (state mapped in and out; parent's checkpointer) | rules pick keywords, projects, stack line → `smart` rewrite with citations → code rules, then `judge` → loop ≤ `max_rounds` → failing items revert → Markdown/HTML/diff + PDF (headless Chrome) | ✅ M5 |
 | `answers` (subgraph) | in application (parent's checkpointer and store) | read the form → per question (`Send`): rules over `data/facts.toml` → answer bank (Store) → `fast` proposal + `judge` check → **one pause** for what is left → your answers saved to the bank | ✅ M4 |
 | `form_agent` | inside a node, stateless | `create_agent` mapping unknown form fields to approved answer keys; no submit tool | M6c |
@@ -47,6 +47,7 @@ flowchart TB
         HC[(http_cache.db - M1)]
         LC[(llm_cache.db - M2)]
         CK[(checkpoints.db - M3 application threads)]
+        AT[(jobhunt.db attempts - M6b: write-ahead submits)]
         ST[(store.db - M4 answer bank, vector index)]
         ART[/artifacts/ - résumés M5, form screenshots and snapshots M6a/]
     end
@@ -90,10 +91,10 @@ flowchart TB
 | `data/` (gitignored) | Personal profile, master résumé (`resume_source.md`), projects (`projects.json`), preferences, facts (`facts.toml`), private values |
 | `samples/` | Synthetic data for tests, demos, Studio |
 | `state/` (gitignored) | SQLite databases, `browser.lock`, generated artifacts (`artifacts/resumes/<job>/<hash>/`, `artifacts/forms/<job>/<time>/form.png`, `artifacts/snapshots/<date>/`) |
-| `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII, `browser.py` (form browser, lock, snapshots) |
+| `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII, `browser.py` (form browser, lock, snapshots), `attempts.py` (live submit attempts), `gmail.py` (Gmail health, security codes) |
 | `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction) |
 | `src/jobhunt/triage/` | triage graph: `rules.py` (ported gates), `prompts.py`, `verdict.py`, `profile.py`, `evaluation.py`, `state.py`, `nodes.py`, `graph.py` |
-| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store), `form.py` (answers → fill plan, packet view), `channels/greenhouse.py` (fill + read back) |
+| `src/jobhunt/apply/` | application graph: `state.py` (incl. `Decision`), `nodes.py`, `graph.py`, `driver.py` (start/decide/answer/continue/history/prune; opens the checkpointer and the Store), `form.py` (answers → fill plan, packet view), `channels/greenhouse.py` (fill + read back, submit button, confirmation, codes), `submit.py` (the submit node, `check_sent`) |
 | `src/jobhunt/answers/` | answers subgraph: `facts.py` (`data/facts.toml` model), `questions.py` (reading forms), `resolvers.py` (rules, option fitting), `bank.py` (the Store), `prompts.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/tailor/` | tailor subgraph: `resume.py` (master résumé, ids, masked view), `select.py` (ported rules), `prompts.py` (`Draft` with citations, `FactCheck`), `checks.py` (rules, repair), `render.py` (HTML, PDF), `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |

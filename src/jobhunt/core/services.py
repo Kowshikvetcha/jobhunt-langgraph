@@ -16,10 +16,12 @@ import functools
 from dataclasses import dataclass
 
 from jobhunt.core.applications import ApplicationStore
+from jobhunt.core.attempts import AttemptStore
 from jobhunt.core.browser import BrowserProvider
 from jobhunt.core.budget import BudgetTracker
 from jobhunt.core.db import open_domain_db
 from jobhunt.core.env import EnvReport, activate_project_env
+from jobhunt.core.gmail import GmailReader
 from jobhunt.core.jobs import JobsRepo
 from jobhunt.core.models import ModelRegistry, parse_models_config
 from jobhunt.core.settings import AppSettings, load_settings, project_root
@@ -36,6 +38,10 @@ class Services:
     applications: ApplicationStore | None = None
     # The browser that fills forms (M6). Tests hand in a fixture browser.
     browser: BrowserProvider | None = None
+    # Live submit attempts (M6b): own connection, synchronous=FULL.
+    attempts: AttemptStore | None = None
+    # Gmail (security codes after a submit). None when no token is configured.
+    gmail: GmailReader | None = None
     env: EnvReport | None = None
 
 
@@ -62,6 +68,8 @@ def build_services() -> Services:
         # its own connection, default synchronous=FULL (see core/applications.py)
         applications=ApplicationStore(open_domain_db(settings.paths.domain_db)),
         browser=BrowserProvider(settings.browser, settings.paths.browser_lock),
+        attempts=AttemptStore(open_domain_db(settings.paths.domain_db)),
+        gmail=GmailReader(settings.gmail.token_path) if settings.gmail.token_path else None,
         env=env,
     )
 

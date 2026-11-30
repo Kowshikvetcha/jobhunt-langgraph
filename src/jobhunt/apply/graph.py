@@ -12,7 +12,10 @@ flowchart LR
     fill_form["fill_form (browser: fill + read back, never submit)"] --> prepare
     prepare --> approve{{"approve (pause)"}}
     prepare -. "you gave up at the questions" .-> record
-    approve -- "approve" --> submit --> record
+    approve -- "approve" --> submit
+    submit -- "confirmed / refused / dry run" --> record
+    submit -. "clicked, no confirmation" .-> check_sent{{"check_sent (pause)"}} --> record
+    submit -. "form changed since approval" .-> fill_form
     approve -- "reject" --> record
     record --> E((END))
 ```
@@ -40,17 +43,17 @@ from jobhunt.apply.nodes import (
     route_after_load,
     route_after_prepare,
     route_after_review,
-    submit,
     tailor,
 )
 from jobhunt.apply.state import ApplicationInput, ApplicationState
+from jobhunt.apply.submit import check_sent, route_after_submit, submit
 from jobhunt.core.context import AppContext
 
 # Stored on every checkpoint (run metadata) and on the applications row. Threads
 # can wait for days; when nodes change between milestones, this says which
 # graph a paused thread was started with. v2: the answers subgraph (M4);
-# v3: the tailor subgraph (M5); v4: fill_form (M6a).
-GRAPH_VERSION = "application-v4"
+# v3: the tailor subgraph (M5); v4: fill_form (M6a); v5: live submit (M6b).
+GRAPH_VERSION = "application-v5"
 
 
 def build() -> StateGraph:
@@ -66,6 +69,7 @@ def build() -> StateGraph:
     builder.add_node("prepare", prepare)
     builder.add_node("approve", approve)
     builder.add_node("submit", submit)
+    builder.add_node("check_sent", check_sent)
     builder.add_node("record", record)
 
     builder.add_edge(START, "load_job")
@@ -77,7 +81,9 @@ def build() -> StateGraph:
     builder.add_edge("fill_form", "prepare")
     builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "record"])
     builder.add_conditional_edges("approve", route_after_approve, ["submit", "record"])
-    builder.add_edge("submit", "record")
+    builder.add_conditional_edges("submit", route_after_submit,
+                                  ["check_sent", "fill_form", "record"])  # fmt: skip
+    builder.add_edge("check_sent", "record")
     builder.add_edge("record", END)
     return builder
 

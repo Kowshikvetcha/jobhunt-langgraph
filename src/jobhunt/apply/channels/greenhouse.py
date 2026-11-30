@@ -582,3 +582,68 @@ async def fill_form(
         "page_errors": await page_errors(page),
         "screenshot": shot,
     }
+
+
+# --------------------------------------------------------------------------
+# Submitting (M6b): only ever called by apply/submit.py, after every gate
+# --------------------------------------------------------------------------
+CONFIRM_TEXTS = (
+    "thank you for applying",
+    "thanks for applying",
+    "application submitted",
+    "application has been submitted",
+    "we received your application",
+    "we have received your application",
+    "application received",
+)
+OTP_INPUTS = 'input[id^="security-input-"]'
+
+
+async def submit_button(page: Any) -> Any:
+    """The form's submit button, visible and enabled; raises if it is not ready.
+    Failing here is BEFORE any click, so nothing can have been sent."""
+    btn = page.locator('button[type="submit"], button:has-text("Submit application")').first
+    await btn.wait_for(state="visible", timeout=15_000)
+    if not await btn.is_enabled():
+        raise RuntimeError("the submit button is disabled")
+    return btn
+
+
+async def confirmation(page: Any) -> tuple[bool, str]:
+    """(confirmed?, the page's last text). Text phrases or a confirmation URL."""
+    try:
+        body = await page.inner_text("body")
+    except Exception:
+        body = ""
+    low, url = body.lower(), page.url or ""
+    ok = (
+        any(t in low for t in CONFIRM_TEXTS) or "/confirmation" in url or ("application_id=" in url)
+    )
+    return ok, body.strip()[-1200:]
+
+
+async def wait_outcome(page: Any, timeout_s: float) -> tuple[str, str]:
+    """After a click: ("confirmed" | "otp" | "none", page text), polling."""
+    waited = 0.0
+    text = ""
+    while waited <= timeout_s:
+        ok, text = await confirmation(page)
+        if ok:
+            return "confirmed", text
+        if await page.locator(OTP_INPUTS).count():
+            return "otp", text
+        await page.wait_for_timeout(500)
+        waited += 0.5
+    return "none", text
+
+
+async def enter_code(page: Any, code: str) -> None:
+    """Type an emailed security code (one character per box) and submit it."""
+    boxes = page.locator(OTP_INPUTS)
+    for i, ch in enumerate(code):
+        if i < await boxes.count():
+            await boxes.nth(i).fill(ch)
+        else:
+            await page.keyboard.type(ch)
+    await page.wait_for_timeout(300)
+    await page.locator('button[type="submit"], button:has-text("Submit")').first.click()

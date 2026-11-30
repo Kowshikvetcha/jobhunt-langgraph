@@ -133,3 +133,22 @@ headless = true               # launch mode only
 lock_timeout_seconds = 120    # wait for another jobhunt process to finish with the browser
 navigation_timeout_seconds = 90
 snapshot_keep_days = 14       # failure snapshots (screenshot + HTML) kept this long
+submit_headless = false       # live submits (launch mode) run in a VISIBLE window
+
+[submit]
+# Live submission (M6b, ADR-030). A submit needs ALL of: a thread started with
+# `jobhunt apply --live`, your approval of the exact packet (`jobhunt approve`),
+# this switch on, Gmail readable, few unresolved attempts, and a fresh refill
+# that reads back exactly what you approved. Turn it on in data/preferences.toml.
+enabled = false
+max_open_blockers = 2         # unresolved "did it go through?" attempts before submitting stops
+require_gmail = true          # a security code may be emailed after the click
+confirm_timeout_seconds = 20  # wait this long for the "thank you" page
+otp_timeout_seconds = 480     # and this long for an emailed security code
+otp_poll_seconds = 8
+stale_started_minutes = 30    # a started attempt older than this never clicked
+
+[gmail]
+# An authorized-user OAuth token file (gmail.readonly is enough), e.g. in
+# data/preferences.toml: token_path = 'C:/Users/you/AppData/Local/some-app/google_token.json'
+token_path = ""

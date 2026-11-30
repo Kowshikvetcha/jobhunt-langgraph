@@ -51,6 +51,7 @@ class ApplicationState(TypedDict):
     packet: NotRequired[dict[str, Any]]  # everything the approval shows
     packet_hash: NotRequired[str]
     approval: NotRequired[dict[str, Any]]
-    outcome: NotRequired[dict[str, Any]]
+    outcome: NotRequired[dict[str, Any] | None]  # None again when you decide afresh
+    sent: NotRequired[dict[str, Any]]  # your answer to "did it go through?" (M6b)
     # An audit trail: every node appends one line; the reducer concatenates.
     events: Annotated[list[str], operator.add]

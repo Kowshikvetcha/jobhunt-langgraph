@@ -120,7 +120,9 @@ class BrowserProvider:
         self.lock = FileLock(lock_path)
 
     @asynccontextmanager
-    async def page(self) -> AsyncIterator[Any]:
+    async def page(self, *, headless: bool | None = None) -> AsyncIterator[Any]:
+        """One page, behind the lock. `headless` overrides the setting (launch mode):
+        live submits run in a visible window by default."""
         from playwright.async_api import async_playwright
 
         cfg = self.settings
@@ -131,16 +133,17 @@ class BrowserProvider:
                     async with self._attached(pw) as page:
                         yield page
                 else:
-                    async with self._launched(pw) as page:
+                    show = cfg.headless if headless is None else headless
+                    async with self._launched(pw, show) as page:
                         yield page
         finally:
             await asyncio.to_thread(self.lock.release)
 
     @asynccontextmanager
-    async def _launched(self, pw: Any) -> AsyncIterator[Any]:
+    async def _launched(self, pw: Any, headless: bool) -> AsyncIterator[Any]:
         try:
             browser = await pw.chromium.launch(
-                channel=self.settings.channel or None, headless=self.settings.headless
+                channel=self.settings.channel or None, headless=headless
             )
         except Exception as exc:
             raise BrowserUnavailable(f"could not start Chrome: {_first_line(exc)}") from exc

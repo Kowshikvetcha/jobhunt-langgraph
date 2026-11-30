@@ -165,6 +165,41 @@ MIGRATIONS: list[str] = [
         WHERE stage IN ('running', 'waiting');
     CREATE INDEX applications_stage ON applications(stage);
     """,
+    # 5 — M6b: live submit attempts and the security codes already used
+    """
+    -- One row per live submit attempt (ADR-030). The click is recorded BEFORE it
+    -- happens; after it, the attempt is never "failed", only confirmed or
+    -- unconfirmed until you say whether it went through.
+    CREATE TABLE attempts (
+        id                INTEGER PRIMARY KEY,
+        application_id    INTEGER NOT NULL REFERENCES applications(id),
+        job_id            TEXT NOT NULL REFERENCES jobs(id),
+        status            TEXT NOT NULL CHECK (status IN
+                          ('started', 'not_sent', 'submit_clicked', 'submit_unconfirmed',
+                           'confirmed')),
+        packet_hash       TEXT NOT NULL,
+        resume_sha        TEXT,
+        started_at        TEXT NOT NULL,
+        clicked_at        TEXT,
+        finished_at       TEXT,
+        confirmation_url  TEXT,
+        confirmation_text TEXT,
+        otp               TEXT,
+        detail            TEXT
+    );
+    -- At most one BLOCKING attempt per job, enforced by SQLite: a job being
+    -- submitted, possibly submitted, or confirmed cannot get another attempt.
+    -- 'not_sent' does not block, so a refused or never-clicked try can be retried.
+    CREATE UNIQUE INDEX attempts_one_blocking ON attempts(job_id)
+        WHERE status IN ('started', 'submit_clicked', 'submit_unconfirmed', 'confirmed');
+    CREATE INDEX attempts_application ON attempts(application_id);
+
+    CREATE TABLE otp_codes (
+        code       TEXT PRIMARY KEY,
+        attempt_id INTEGER REFERENCES attempts(id),
+        used_at    TEXT NOT NULL
+    );
+    """,
 ]
 
 

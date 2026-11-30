@@ -39,6 +39,9 @@ flowchart LR
 - **fill_form** (M6a) fills the real form in a headless browser from your
   approved answers, **reads every field back**, screenshots it and never
   submits; your approval covers the form as it was read back.
+- **submit** (M6b) sends a LIVE application only when you approve it with
+  `--submit`: gates first, a refill that must read back what you approved,
+  the click recorded **before** it is made, and every unknown handed to you.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -312,7 +315,42 @@ join and before `prepare`, never inside the approval pause.
    table (`_print_form` in [cli.py](../src/jobhunt/cli.py)) and opens the
    screenshot.
 
-## 10. Cross-cutting pieces
+## 10. Submit: sending at most once (M6b)
+
+`submit` and `check_sent` live in [apply/submit.py](../src/jobhunt/apply/submit.py);
+the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
+
+1. **`jobhunt apply <job> --live`** starts a thread with `mode = "live"` in its
+   state (and on the applications row).
+2. **`jobhunt approve <#> --submit`** (`_decide` in [cli.py](../src/jobhunt/cli.py))
+   shows the packet with a LIVE banner, asks you to type the company name,
+   and calls `driver.decide(..., allow_submit=True)`: the run's
+   `AppContext.allow_submit` is True for this run only.
+3. **`submit`, first lines**: dry-run thread or run → `approved_dry_run`.
+   Otherwise read this application's last attempt
+   (`attempts.latest_for_application`): a recorded click → `unconfirmed`
+   (never clicked twice); `confirmed` → `submitted`; its own `started` →
+   closed `not_sent`.
+4. **Gates**: `allow_submit`, `[submit] enabled`, the approved form `filled`,
+   the résumé file's hash, `open_blockers()` ≤ `max_open_blockers`,
+   `already_applied()`, `gmail.health()`. Any failure → `refused` /
+   `not_submitted` / `submit_disabled`, and no attempt row.
+5. **Claim**: `attempts.expire_stale()`, then `attempts.claim()` — the
+   partial unique index refuses a second blocking attempt (`AttemptBlocked`).
+6. **`_fill_and_click`**: in one page (`browser.page(headless=submit_headless)`)
+   refill with `greenhouse.fill_form`, `compare_readback()` against the
+   packet's form; a difference → `finish(not_sent)`, outcome `changed`, and
+   `route_after_submit` goes back to `fill_form` → `prepare` → `approve`.
+   Else `submit_button()` (still before the click), **`mark_clicked()`**,
+   click, `wait_outcome()`; on a code page `_wait_for_code()` polls
+   `gmail.security_code()` and `enter_code()` types it. Then `finish()` as
+   `confirmed` or `submit_unconfirmed` (every error after the click lands
+   here), with a screenshot.
+7. **`check_sent`** pauses for an unconfirmed submit; `jobhunt sent <#>
+   confirmed|not_sent` (`driver.answer_sent`) resumes it, and `record`
+   writes your answer to the attempt (`attempts.resolve`).
+
+## 11. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -324,9 +362,11 @@ join and before `prepare`, never inside the approval pause.
 | Privacy in traces | [core/tracing.py](../src/jobhunt/core/tracing.py) | LangSmith only through an anonymizer built from `data/private_values.txt` |
 | Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py), [core/pii.py](../src/jobhunt/core/pii.py) | the profile is minimised and masked before any LLM call; text an LLM rewrites uses numbered placeholders (`Masker`) restored locally; `data/facts.toml` never goes to an LLM |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
+| Live submits | [core/attempts.py](../src/jobhunt/core/attempts.py) | write-ahead attempt rows on a `synchronous=FULL` connection; SQLite refuses a second blocking attempt per job |
+| Gmail | [core/gmail.py](../src/jobhunt/core/gmail.py) | a health gate before submits; security codes anchored after "security code", company-checked |
 | The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach; snapshots on failure |
 
-## 11. How it is tested
+## 12. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -345,7 +385,9 @@ join and before `prepare`, never inside the approval pause.
   [tests/fixtures/greenhouse_form.html](../tests/fixtures/greenhouse_form.html)
   (`page.route`), so the filler runs unchanged against a copy of the live DOM
   ([test_greenhouse_form.py](../tests/test_greenhouse_form.py),
-  [test_application_form.py](../tests/test_application_form.py)). Skipped
+  [test_application_form.py](../tests/test_application_form.py),
+  [test_submit_flow.py](../tests/test_submit_flow.py): the fixture's Submit
+  button can confirm, ask for a code, or stay silent). Skipped
   where Chrome is not installed.
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
@@ -355,7 +397,7 @@ join and before `prepare`, never inside the approval pause.
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 12. Where to change things
+## 13. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -371,11 +413,13 @@ join and before `prepare`, never inside the approval pause.
 | change your master résumé | `data/resume_source.md` (keep the shape of `samples/resume.example.md`) | `jobhunt tailor <job> --no-llm` to see it parsed |
 | allow more or fewer rewrite rounds | `[tailor] max_rounds` in `data/preferences.toml` | `jobhunt tailor <job>` |
 | add a rule the tailor checks | `tailor/checks.py` `_content_checks` / `check_draft` | a case in `tests/test_tailor_rules.py` |
+| allow live submits | `[submit] enabled = true` and `[gmail] token_path` in `data/preferences.toml` | `jobhunt doctor` |
+| answer an unconfirmed submit | `jobhunt sent <#> confirmed` or `not_sent` | `jobhunt attempts` |
 | watch the browser fill a form | `[browser] headless = false` in `data/preferences.toml` | `jobhunt apply <job>` |
 | support a new kind of form field | `apply/channels/greenhouse.py` `_fill_one` + `_read_back` | a field in `tests/fixtures/greenhouse_form.html` and a test |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 13. Suggested reading order
+## 14. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -398,6 +442,8 @@ join and before `prepare`, never inside the approval pause.
 7. [apply/channels/greenhouse.py](../src/jobhunt/apply/channels/greenhouse.py)
    with [core/browser.py](../src/jobhunt/core/browser.py) and the fixture
    [tests/fixtures/greenhouse_form.html](../tests/fixtures/greenhouse_form.html).
-8. [core/context.py](../src/jobhunt/core/context.py) and
+8. [apply/submit.py](../src/jobhunt/apply/submit.py) with
+   [core/attempts.py](../src/jobhunt/core/attempts.py).
+9. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-9. Any test file next to what you just read.
+10. Any test file next to what you just read.

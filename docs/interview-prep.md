@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M6a**; update the numbers and the built-vs-planned table as
+repository as of **M6b**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -29,7 +29,9 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > tailors my résumé: a model rewrites, and code rules plus a judge check every
 > claim against my master résumé before anything reaches the PDF. Then it
 > fills the real application form in a headless browser, reads every field
-> back, and I approve what the form actually holds.
+> back, and I approve what the form actually holds. It submits only when I
+> approve with an explicit flag, at most once, and anything uncertain comes
+> back to me as a question.
 
 ### 2 minutes
 
@@ -77,8 +79,17 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > and required fields it wasn't told about are reported, never guessed. It
 > screenshots the form and never presses submit. My approval is bound to that
 > read-back. On a live posting it read back 15 of 15 fields — after the live
-> run caught two things my local test page had wrong. The guarded submit
-> comes next.
+> run caught two things my local test page had wrong.
+>
+> The **submit** is built for at most once. Every attempt is a row in SQLite;
+> a partial unique index allows one blocking attempt per job, so even two
+> processes can't both claim it. The node's first lines read that row, so if
+> a click was ever recorded it never clicks again. It records the click
+> *before* making it. It refills the form and refuses unless it reads back
+> exactly what I approved. If no confirmation appears, it asks me whether it
+> went through instead of retrying. And the permission to submit lives in
+> the run's context, not the saved state, so a scheduled job can prepare an
+> application but never send one.
 
 ---
 
@@ -162,7 +173,8 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **1 round · $0.0146** | tailoring a real résumé: one rewrite, rules passed, the judge supported every item; one-page PDF |
 | **15 / 15** | fields read back as approved on a live Greenhouse form (13 / 15 on the first run, before two fixes the live run revealed) |
 | **1 of 13** | questions on that live form that had to be asked; facts and the answer bank answered the rest |
-| **237 + 5** | offline tests (incl. real headless Chrome against a local copy of the form) + live tests against the real models |
+| **3 acts** | needed before anything is sent: `apply --live`, the `[submit] enabled` switch, `approve --submit` with the company name typed |
+| **255 + 5** | offline tests (incl. real headless Chrome against a local copy of the form, submit included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -845,6 +857,39 @@ was pressed. Then a dry run against a live posting checks the copy itself.
 - **In the code:** `tests/browser_fakes.py`, `tests/fixtures/greenhouse_form.html`.
 </details>
 
+<details><summary><b>How do you make sure an application is never sent twice?</b></summary>
+
+At most once, enforced in three places. The database: a partial unique index
+on `attempts(job_id) WHERE status IN ('started','submit_clicked',
+'submit_unconfirmed','confirmed')` — two processes can't both claim a job.
+The node: its first lines read the application's last attempt, and a
+recorded click goes to "did it go through?" instead of the browser. The
+order: the click is written durably before it's made. LangGraph can run a
+node again after a crash; none of that changes the answer.
+
+- **In the code:** `apply/submit.py`, `core/attempts.py`, ADR-030.
+- **Likely follow-up:** "And if it really didn't go through?" I say
+  `not_sent`; that status is outside the index, so a new attempt is allowed.
+</details>
+
+<details><summary><b>What happens if the process dies right after clicking submit?</b></summary>
+
+The row already says `submit_clicked`, because it was written first. On
+`jobhunt continue`, the submit node runs again, reads that row, and pauses
+with "did it go through? check your email" instead of opening a browser. I
+answer `confirmed` or `not_sent`. Every crash point maps to a safe state;
+chapter 13 has the table.
+</details>
+
+<details><summary><b>Why is the submit permission in context and not in state?</b></summary>
+
+State is checkpointed and survives every pause: right for "this attempt is
+live", fixed when it starts. Context is per run and never saved: right for
+"I, now, want it sent". If permission were in state, any later run — say the
+daily runner resuming the thread — would inherit it. In context, only the run
+I start with `approve --submit` can click.
+</details>
+
 ### Trade-offs
 
 <details><summary><b>Why SQLite and not Postgres?</b></summary>
@@ -904,7 +949,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M6a. Describe the rest as the design you're
+Say "built" only for M0–M6b. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -916,7 +961,8 @@ implementing next.
 | M4 | Screening answers: subgraph, facts rules, answer bank in the Store, LLM + judge, one batched pause | built |
 | M5 | Résumé tailoring: rules, LLM rewrite with citations, code checks + judge, bounded loop with revert, PDF | built |
 | M6a | Greenhouse forms filled in a dry run: browser layer, read-back, the form in the approval | built |
-| M6b–M7 | Guarded submit after approval, a form agent for unknown forms, Naukri | next (M6b) |
+| M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built (first live submit after your go-ahead) |
+| M6c–M7 | A form agent for unknown forms, Naukri | next (M6c) |
 | M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
 
 ---

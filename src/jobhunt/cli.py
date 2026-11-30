@@ -4,6 +4,7 @@ M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
 M2: triage, jobs --status, show, eval-triage.
 M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
 M4: answer, answers list/add/delete/import/reindex.  M5: tailor.
+M6: review --open, apply --live, approve --submit, continue --submit, sent, attempts.
 """
 
 from __future__ import annotations
@@ -223,6 +224,25 @@ def doctor() -> None:
             "not running: start the automation Chrome" if bcfg.mode == "attach"
             else "not running (needed for attach mode: Naukri, M7)"),
     )  # fmt: skip
+
+    # --- live submits (M6b) ---
+    scfg = services.settings.submit
+    table.add_row(
+        "live submit",
+        _status(True if scfg.enabled else None),
+        "enabled (\\[submit] enabled = true)" if scfg.enabled
+        else "off: approved live applications are not sent (\\[submit] enabled)",
+    )  # fmt: skip
+    if services.gmail is None:
+        table.add_row("gmail", _status(None if not scfg.require_gmail else False),
+                      "no token configured (\\[gmail] token_path)")  # fmt: skip
+    else:
+        ok, detail = services.gmail.health()
+        table.add_row("gmail", _status(ok), detail)
+    if services.attempts is not None:
+        open_ = services.attempts.open_blockers()
+        table.add_row("unresolved submits", _status(not open_ or None),
+                      f"{len(open_)} waiting for `jobhunt sent`" if open_ else "none")  # fmt: skip
 
     console.print(table)
 
@@ -761,6 +781,15 @@ def _print_payload(app: dict, payload: dict) -> None:
         if t.get("judge"):
             console.print(f"judge: {t['judge']}", highlight=False)
         return
+    if kind == "check_sent":
+        console.print(f"\n[bold yellow]{payload['question']}[/]", highlight=False)
+        console.print(f"attempt #{payload.get('attempt_id')}: {payload.get('detail', '')}",
+                      highlight=False)  # fmt: skip
+        if payload.get("screenshot"):
+            console.print(f"screenshot after the click: {payload['screenshot']}", highlight=False)
+        console.print(f"[dim]Answer: `jobhunt sent {app['id']} confirmed` or "
+                      f"`jobhunt sent {app['id']} not_sent`[/]")  # fmt: skip
+        return
     if kind == "questions":
         console.print(f"\n{len(payload['questions'])} question(s) need your answer:")
         for i, q in enumerate(payload["questions"], 1):
@@ -779,6 +808,9 @@ def _print_payload(app: dict, payload: dict) -> None:
     if t["gaps"]:
         console.print(f"gaps: {'; '.join(t['gaps'])}", highlight=False)
     console.print(f"channel: {p['channel']} · mode: [bold]{p['mode']}[/]")
+    if p["mode"] == "live":
+        console.print("[bold red]LIVE: approving this packet with --submit SENDS the "
+                      "application.[/]")  # fmt: skip
     _print_resume(p["resume"])
     a = p["answers"]
     console.print(f"answers ({a.get('source', '')}):")
@@ -802,8 +834,11 @@ def apply(
     top: Annotated[
         int, typer.Option(help="Start the N best qualified jobs without an application.")
     ] = 0,
+    live: Annotated[
+        bool, typer.Option("--live", help="A LIVE attempt: sent once you approve it with --submit.")
+    ] = False,
 ) -> None:
-    """Start an application thread per job (dry run); each pauses for your decision."""
+    """Start an application thread per job (dry run unless --live); each pauses for you."""
     from jobhunt.apply import driver
 
     async def run(services, graph, http):
@@ -815,8 +850,12 @@ def apply(
             ids += services.applications.candidates(min(top, max(left, 0)))
         if not ids:
             console.print("Nothing to start (give job ids, or --top N).")
+        if live and ids and not services.settings.submit.enabled:
+            console.print("[yellow]Live attempts start, but nothing can be submitted while "
+                          "\\[submit] enabled = false (data/preferences.toml).[/]")  # fmt: skip
         for job_id in ids:
-            app = await driver.start(services, graph, job_id, http=http)
+            mode = "live" if live else "dry_run"
+            app = await driver.start(services, graph, job_id, mode, http=http)
             _print_app_line(app)
         if ids:
             console.print("[dim]Next: `uv run jobhunt pending`, then `review` / `approve` / "
@@ -865,17 +904,34 @@ def review(
     _app_runner(run)
 
 
-def _decide(app_id: int, decision: str, note: str, yes: bool) -> None:
+def _decide(app_id: int, decision: str, note: str, yes: bool, submit: bool = False) -> None:
     from jobhunt.apply import driver
 
     async def run(services, graph, http):
         app = services.applications.get(app_id)
         payload = await driver.waiting_payload(graph, app)
         _print_payload(app, payload)
-        if not yes and not typer.confirm(f"\n{decision.capitalize()} #{app_id}?", default=False):
+        live = payload.get("kind") == "approve" and payload["packet"]["mode"] == "live"
+        if decision == "approve" and live and not submit:
+            console.print(
+                f"\n[red]This is a LIVE application: approving it SUBMITS it.[/] Use "
+                f"`jobhunt approve {app_id} --submit`, or `jobhunt reject {app_id}`."
+            )
+            raise typer.Exit(1)
+        if decision == "approve" and live:
+            company = payload["packet"]["job"]["company"] or ""
+            console.print(f"\n[bold red]SUBMIT[/] this application to [bold]{company}[/]? "
+                          "It cannot be taken back.", highlight=False)  # fmt: skip
+            if not yes:
+                typed = typer.prompt("Type the company name to submit it (anything else cancels)")
+                if typed.strip().lower() != company.strip().lower():
+                    console.print("Nothing changed.")
+                    return
+        elif not yes and not typer.confirm(f"\n{decision.capitalize()} #{app_id}?", default=False):
             console.print("Nothing changed.")
             return
-        done = await driver.decide(services, graph, app_id, decision, note, http=http)
+        done = await driver.decide(services, graph, app_id, decision, note, http=http,
+                                   allow_submit=submit and live)  # fmt: skip
         console.print()
         _print_app_line(done)
 
@@ -887,9 +943,15 @@ def approve(
     app_id: Annotated[int, typer.Argument(help="Application number (#).")],
     note: Annotated[str, typer.Option(help="Why (kept with the decision).")] = "",
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask to confirm.")] = False,
+    submit: Annotated[
+        bool, typer.Option("--submit", help="Approve a LIVE packet and send the application.")
+    ] = False,
 ) -> None:
-    """Approve what an application is waiting for (continue a review, or the packet)."""
-    _decide(app_id, "approve", note, yes)
+    """Approve what an application is waiting for (continue a review, or the packet).
+
+    A live packet needs --submit: you see everything, type the company name,
+    and the application is sent (M6b, ADR-030)."""
+    _decide(app_id, "approve", note, yes, submit)
 
 
 @app.command()
@@ -947,14 +1009,57 @@ def answer(
 
 
 @app.command("continue")
-def continue_cmd(app_id: Annotated[int, typer.Argument(help="Application number (#).")]) -> None:
+def continue_cmd(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    submit: Annotated[
+        bool,
+        typer.Option("--submit", help="A live submit that stopped before its click may click."),
+    ] = False,
+) -> None:
     """Carry on an application that stopped on an error, from its last checkpoint."""
     from jobhunt.apply import driver
 
     async def run(services, graph, http):
-        _print_app_line(await driver.continue_(services, graph, app_id, http=http))
+        done = await driver.continue_(services, graph, app_id, http=http, allow_submit=submit)
+        _print_app_line(done)
 
     _app_runner(run)
+
+
+@app.command()
+def sent(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    answer: Annotated[str, typer.Argument(help="confirmed | not_sent")],
+    note: Annotated[str, typer.Option(help="What you found (email, the site).")] = "",
+) -> None:
+    """Answer "did it go through?" for a submit that was clicked but not confirmed."""
+    from jobhunt.apply import driver
+
+    if answer not in ("confirmed", "not_sent"):
+        console.print("[red]Answer confirmed or not_sent.[/]")
+        raise typer.Exit(1)
+
+    async def run(services, graph, http):
+        _print_app_line(await driver.answer_sent(services, graph, app_id, answer, note))
+
+    _app_runner(run)
+
+
+@app.command()
+def attempts(limit: Annotated[int, typer.Option(help="How many.")] = 20) -> None:
+    """Live submit attempts, newest first (M6b)."""
+    rows = default_services().attempts.listing(limit)
+    style = {"confirmed": "green", "submit_unconfirmed": "yellow", "submit_clicked": "yellow",
+             "not_sent": "dim", "started": "cyan"}  # fmt: skip
+    table = Table("attempt", "#", "status", "company", "title", "started", "clicked", "detail")
+    for a in rows:
+        s = a["status"]
+        table.add_row(str(a["id"]), str(a["application_id"]), f"[{style.get(s, 'white')}]{s}[/]",
+                      a["company"], a["title"][:40], (a["started_at"] or "")[:16],
+                      (a["clicked_at"] or "")[:16], (a["detail"] or "")[:60])  # fmt: skip
+    console.print(table)
+    if not rows:
+        console.print("No live attempts yet.")
 
 
 @app.command()

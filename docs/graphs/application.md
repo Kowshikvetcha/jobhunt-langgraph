@@ -16,12 +16,14 @@ graph TD;
 	prepare(prepare)
 	approve(approve)
 	submit(submit)
+	check_sent(check_sent)
 	record(record)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> load_job;
 	answers --> fill_form;
 	approve -.-> record;
 	approve -.-> submit;
+	check_sent --> record;
 	fill_form --> prepare;
 	load_job -.-> answers;
 	load_job -.-> review;
@@ -31,7 +33,9 @@ graph TD;
 	review -.-> answers;
 	review -.-> record;
 	review -.-> tailor;
-	submit --> record;
+	submit -.-> check_sent;
+	submit -.-> fill_form;
+	submit -.-> record;
 	tailor --> fill_form;
 	record --> __end__;
 	classDef default fill:#f2f0ff,line-height:1.2

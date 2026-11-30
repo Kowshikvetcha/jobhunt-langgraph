@@ -72,9 +72,33 @@ Tests insert extra fields at <!-- EXTRA -->. Submitting sets window.__submitted.
   <button type="submit">Submit application</button>
 </form>
 <script>
-window.__submitted = false;
+// What pressing Submit does (a test sets window.SUBMIT_MODE in an EXTRA <script>):
+//   "record" (default): nothing visible; "confirm": a thank-you page;
+//   "otp": a security-code page (code window.EXPECTED_CODE, default AB12CD34);
+//   "silent": nothing at all (no confirmation ever appears)
+window.__submitted = false; window.__submits = 0;
+function confirmPage() {
+  document.body.innerHTML = '<h1>Thank you for applying!</h1><p>We received your application.</p>';
+}
+function otpPage() {
+  const boxes = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+    `<input id="security-input-${i}" maxlength="1" size="1">`).join('');
+  document.body.innerHTML = `<form id="otp"><p>Enter the 8-character security code we emailed you.</p>
+    ${boxes}<button type="submit">Submit</button></form>`;
+  document.getElementById('otp').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = [0, 1, 2, 3, 4, 5, 6, 7].map((i) =>
+      document.getElementById(`security-input-${i}`).value).join('');
+    window.__code = code;
+    if (code === (window.EXPECTED_CODE || 'AB12CD34')) confirmPage();
+    else document.body.insertAdjacentHTML('beforeend', '<p role="alert">Wrong code</p>');
+  });
+}
 document.getElementById('application-form').addEventListener('submit', (e) => {
-  e.preventDefault(); window.__submitted = true;
+  e.preventDefault(); window.__submitted = true; window.__submits += 1;
+  const mode = window.SUBMIT_MODE || 'record';
+  if (mode === 'confirm') confirmPage();
+  if (mode === 'otp') otpPage();
 });
 document.getElementById('resume').addEventListener('change', (e) => {
   // like the live form: the file input is REPLACED by the chosen file's name
@@ -141,6 +165,9 @@ document.querySelectorAll('div.select').forEach((host) => {
                control.insertBefore(sv, input); }
     sv.textContent = render[label] || label;
     input.value = ''; menu.hidden = true;
+    // like react-select: the hidden "required" input exists only while empty
+    const shim = host.querySelector('.x-requiredInput');
+    if (shim) shim.remove();
   }
   input.addEventListener('focus', refresh);
   input.addEventListener('input', refresh);

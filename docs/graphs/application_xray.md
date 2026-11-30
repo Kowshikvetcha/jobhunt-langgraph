@@ -14,12 +14,14 @@ graph TD;
 	prepare(prepare)
 	approve(approve)
 	submit(submit)
+	check_sent(check_sent)
 	record(record)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> load_job;
 	answers__save --> fill_form;
 	approve -.-> record;
 	approve -.-> submit;
+	check_sent --> record;
 	fill_form --> prepare;
 	load_job -.-> answers__collect_questions;
 	load_job -.-> review;
@@ -29,7 +31,9 @@ graph TD;
 	review -.-> answers__collect_questions;
 	review -.-> record;
 	review -.-> tailor__load_master;
-	submit --> record;
+	submit -.-> check_sent;
+	submit -.-> fill_form;
+	submit -.-> record;
 	tailor____end__ --> fill_form;
 	record --> __end__;
 	subgraph tailor

@@ -13,6 +13,7 @@ at once. A lease expires on its own if its holder crashes.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import socket
 import sqlite3
@@ -24,6 +25,8 @@ from jobhunt.core.jobs import utc_now
 OPEN_STAGES = ("running", "waiting")
 TERMINAL_STAGES = ("done", "rejected", "failed")
 LEASE_SECONDS = 15 * 60
+# The daily cap a job counts against (config [caps]): Naukri, or every other site.
+CHANNEL_SQL = "CASE WHEN j.ats = 'naukri' THEN 'naukri' ELSE 'portal' END"
 
 
 class AlreadyOpen(Exception):
@@ -107,6 +110,18 @@ class ApplicationStore:
             raise KeyError(f"no application #{app_id}")
         return dict(row)
 
+    def get_with_job(self, app_id: int) -> dict[str, Any]:
+        """The row with its job's title, company, location and URL (the console)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT a.*, j.title, j.company, j.location, j.url FROM applications a "
+                "JOIN jobs j ON j.id = a.job_id WHERE a.id = ?",
+                (app_id,),
+            ).fetchone()
+        if row is None:
+            raise KeyError(f"no application #{app_id}")
+        return dict(row)
+
     def listing(self, *, stages: tuple[str, ...] | None = None, limit: int = 50) -> list[dict]:
         sql = (
             "SELECT a.*, j.title, j.company, j.location, t.verdict, t.fit_score "
@@ -130,17 +145,82 @@ class ApplicationStore:
                 (today,),
             ).fetchone()[0]
 
-    def candidates(self, limit: int) -> list[str]:
-        """Qualified jobs with no application yet, best fit first."""
+    def opened_today_by_channel(self) -> dict[str, int]:
+        """Applications started today, per daily cap: {"naukri": n, "portal": m} (M9)."""
+        today = utc_now()[:10]
         with self._lock:
             rows = self._conn.execute(
-                "SELECT t.job_id FROM triage t "
-                "WHERE t.verdict = 'qualified' AND NOT EXISTS "
-                "(SELECT 1 FROM applications a WHERE a.job_id = t.job_id) "
-                "ORDER BY t.fit_score DESC, t.stack_score DESC, t.job_id LIMIT ?",
-                (limit,),
+                f"SELECT {CHANNEL_SQL} AS ch, COUNT(*) AS n FROM applications a "
+                "JOIN jobs j ON j.id = a.job_id WHERE substr(a.created_at, 1, 10) = ? "
+                "GROUP BY ch",
+                (today,),
             ).fetchall()
+        out = {"naukri": 0, "portal": 0}
+        out.update({r["ch"]: r["n"] for r in rows})
+        return out
+
+    def candidates(self, limit: int, channel: str | None = None) -> list[str]:
+        """Qualified jobs with no application yet, best fit first; `channel`
+        "naukri" or "portal" (everything else) narrows them to one daily cap."""
+        sql = ("SELECT t.job_id FROM triage t JOIN jobs j ON j.id = t.job_id "
+               "WHERE t.verdict = 'qualified' AND NOT EXISTS "
+               "(SELECT 1 FROM applications a WHERE a.job_id = t.job_id)")  # fmt: skip
+        params: list[Any] = []
+        if channel:
+            sql += f" AND {CHANNEL_SQL} = ?"
+            params.append(channel)
+        sql += " ORDER BY t.fit_score DESC, t.stack_score DESC, t.job_id LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
         return [r["job_id"] for r in rows]
+
+    def stuck(self) -> list[dict[str, Any]]:
+        """Attempts that stopped on an error (not paused): `jobhunt continue` material."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM applications WHERE stage = 'running' AND last_error IS NOT NULL "
+                "ORDER BY id"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def waiting_counts(self) -> dict[str, int]:
+        """What waits for you, by kind: {"approve": 3, "questions": 1, ...}."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT waiting_kind, COUNT(*) AS n FROM applications WHERE stage = 'waiting' "
+                "GROUP BY waiting_kind"
+            ).fetchall()
+        return {r["waiting_kind"] or "unknown": r["n"] for r in rows}
+
+    # ---------------------------------------------- queued decisions (M9, ADR-040)
+    def queue_request(self, app_id: int, kind: str, payload: dict[str, Any]) -> int:
+        """A decision made while another process held the thread's lease; the
+        daily run (or the next console action) applies it."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO resume_requests (application_id, kind, payload, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (app_id, kind, json.dumps(payload), utc_now()),
+            )
+        return cur.lastrowid
+
+    def open_requests(self, app_id: int | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM resume_requests WHERE done_at IS NULL"
+        params: list[Any] = []
+        if app_id is not None:
+            sql += " AND application_id = ?"
+            params.append(app_id)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id", params).fetchall()
+        return [{**dict(r), "payload": json.loads(r["payload"])} for r in rows]
+
+    def finish_request(self, request_id: int, result: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE resume_requests SET done_at = ?, result = ? WHERE id = ?",
+                (utc_now(), result[:500], request_id),
+            )
 
     def finished_before(self, cutoff_iso: str) -> list[dict[str, Any]]:
         with self._lock:

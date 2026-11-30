@@ -169,6 +169,33 @@ max_concurrency = 4
 excerpt_chars = 1500
 # ats_domains / ignore_subjects: see core/settings.py for the defaults.
 
+[runner]
+# The daily run, `jobhunt run` (M9, ADR-039): plain Python that runs the graphs
+# in order. A step that fails or runs out of time is recorded and the run goes
+# on; state/run_status.json says what happened and what waits for you.
+steps = ["discover", "triage", "continue", "apply", "requests", "track"]
+# Threads it starts (within [caps] per channel and day). "live" threads are
+# still sent only when YOU approve them with --submit: the run never submits.
+mode = "dry_run"
+toast = true                  # a Windows notification: problems, and decisions waiting
+# Naukri on, automation Chrome not running: this command starts it (your own
+# Chrome path and --user-data-dir, in data/preferences.toml). Empty: Naukri waits.
+chrome_command = []
+chrome_wait_seconds = 60
+
+[runner.step_minutes]
+discover = 45
+triage = 30
+continue = 30
+apply = 90
+requests = 30
+track = 15
+
+[console]
+# The web console, `jobhunt console` (M9, ADR-040): http://127.0.0.1:<port>.
+# It listens on 127.0.0.1 only, whatever you set here.
+port = 8765
+
 [form_agent]
 # The form agent (M6c, ADR-033). Used only when a form on Lever, Ashby,
 # Workable, SmartRecruiters, Recruitee or Breezy shows no fields, or a required

@@ -230,6 +230,37 @@ class TrackerSettings(BaseModel):
     ])  # fmt: skip
 
 
+RunnerStep = Literal["discover", "triage", "continue", "apply", "requests", "track"]
+
+
+class RunnerSettings(BaseModel):
+    """The daily run, `jobhunt run` (M9, ADR-039)."""
+
+    # In this order; leave one out to skip it.
+    steps: list[RunnerStep] = Field(default_factory=lambda: [
+        "discover", "triage", "continue", "apply", "requests", "track"])  # fmt: skip
+    # Threads the run starts. "live": still sent only when YOU approve with
+    # --submit (or the console's submit box); the run itself never submits.
+    mode: Literal["dry_run", "live"] = "dry_run"
+    # A step taking longer than this is stopped (minutes); the run goes on.
+    step_minutes: dict[str, float] = Field(default_factory=lambda: {
+        "discover": 45, "triage": 30, "continue": 30, "apply": 90, "requests": 30,
+        "track": 15})  # fmt: skip
+    toast: bool = True  # a Windows notification: problems, and decisions waiting for you
+    # When Naukri is on and the automation Chrome is not running: this command
+    # starts it (e.g. ["C:/Program Files/Google/Chrome/Application/chrome.exe",
+    # "--remote-debugging-port=9222", "--user-data-dir=...", "about:blank"]).
+    # Empty: Naukri is skipped for the day, with a problem saying why.
+    chrome_command: list[str] = Field(default_factory=list)
+    chrome_wait_seconds: float = Field(60.0, gt=0)
+
+
+class ConsoleSettings(BaseModel):
+    """The web console, `jobhunt console` (M9, ADR-040). Always on 127.0.0.1 only."""
+
+    port: int = Field(8765, ge=1024, le=65535)
+
+
 class FormAgentSettings(BaseModel):
     """The form agent (M6c, ADR-033): reads a form whose own labels do not explain it."""
 
@@ -350,6 +381,20 @@ class Paths(BaseModel):
     def browser_lock(self) -> Path:
         return self.state / "browser.lock"
 
+    @property
+    def runner_lock(self) -> Path:
+        """Held by `jobhunt run` for its whole duration (M9): one daily run at a time."""
+        return self.state / "runner.lock"
+
+    @property
+    def run_status(self) -> Path:
+        """The last daily run's outcome (M9): steps, problems, what waits for you."""
+        return self.state / "run_status.json"
+
+    @property
+    def run_history(self) -> Path:
+        return self.state / "run_history.jsonl"
+
 
 class AppSettings(BaseModel):
     paths: Paths
@@ -367,6 +412,8 @@ class AppSettings(BaseModel):
     form_agent: FormAgentSettings = FormAgentSettings()
     naukri: NaukriSettings = NaukriSettings()
     tracker: TrackerSettings = TrackerSettings()
+    runner: RunnerSettings = RunnerSettings()
+    console: ConsoleSettings = ConsoleSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M8**; update the numbers and the built-vs-planned table as
+repository as of **M9**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -39,6 +39,8 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > tracker graph reads my Gmail: rules drop what isn't about an application,
 > an LLM sorts the rest a few emails per call, every answer is checked
 > against its own email, and code ties each reply to the right application.
+> A daily run calls it all every morning and never submits; I decide in a
+> small local web console.
 
 ### 2 minutes
 
@@ -124,6 +126,13 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > masked excerpts, and each answer must quote its own email, which catches a
 > model mixing two emails up. Code, not the model, ties each mail to an
 > application, and a job's stage only moves forward.
+>
+> A **daily run** ties it together: plain Python that calls each graph in
+> order with its own time limit, starts the best applications within the
+> day's caps, never submits, and records what waits for me. A **local web
+> console** answers every pause through the same functions as the CLI; if
+> the daily run is busy with that application, my decision is queued, except
+> a live approval, which must happen while I'm watching.
 
 ---
 
@@ -215,7 +224,7 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **9 / 9** | Naukri drawers the old system closed before their last Save that still offer "Apply": closing sends nothing (the 3 it applied to show "Applied") |
 | **3 / 23 → 7 / 10** | Naukri postings qualified by rules when judged on card snippets, vs with full descriptions: so a new posting is saved only with its description |
 | **20 + 3** | real Naukri job pages read: Apply, or "Apply on company site" (handed to me, nothing clicked) |
-| **332 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
+| **349 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -686,6 +695,34 @@ that is, and ambiguity goes to me.
   in hours; this runs while I watch, and the screen already removes most of the volume.
 </details>
 
+<details><summary><b>Why isn't the daily run one big graph?</b></summary>
+
+Because an application thread lives for days and pauses for me, and an
+interrupt inside a subgraph pauses its parent: as one graph, the whole run
+would wait on my first approval. So the run is plain Python that calls each
+graph, starts each application as its own top-level thread and leaves it
+paused, and gives each step its own time limit. A step that fails is recorded
+and the next one runs; the result is a status file and a notification.
+
+- **In the code:** `runner.py`, ADR-039.
+- **Likely follow-up:** "How do the run, the console and the CLI not collide?"
+  A lease per thread; a decision made while the run holds it is queued, except
+  a live approval, which has to happen in front of me.
+</details>
+
+<details><summary><b>Why your own web server instead of LangGraph's Agent Server?</b></summary>
+
+The Agent Server gives threads, runs and interrupts over HTTP, and for many
+users I'd use it. Here every decision must go through my driver's rules:
+leases, the attempts table, a live approval needing two explicit acts and
+never coming from a queue. One user on one machine with SQLite is a small
+FastAPI app over the same functions as the CLI. It listens on 127.0.0.1 only,
+checks the Host header (DNS rebinding) and a per-process form token (CSRF),
+and escapes everything, because job titles and mail subjects come from the internet.
+
+- **In the code:** `web/app.py`, ADR-040.
+</details>
+
 <details><summary><b>Why isn't the browser page in graph state?</b></summary>
 
 A Playwright page is a live connection to a browser process: it can't be
@@ -1105,7 +1142,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M8. Describe the rest as the design you're
+Say "built" only for M0–M9. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -1121,8 +1158,8 @@ implementing next.
 | M6c | Other ATS forms read from the page, the form agent (read-only), hand-off to you | built |
 | M7 | Naukri: search in my logged-in Chrome (idle timeout + heartbeats), approval before Apply, drawer answered only from approved answers, rules and the bank, new questions back to me | built (no live Apply yet) |
 | M8 | Gmail tracker: rules screen, batched LLM sorting with checked answers, code matching, job progress | built (not run on my real inbox yet) |
-| M9 | Web console and the daily scheduled run | next |
-| M10 | LangSmith evaluations, polish | planned |
+| M9 | Daily run (steps, caps, status, toast, Windows task) and a local web console (every pause, queued decisions, SSE) | built (the task not installed yet) |
+| M10 | LangSmith evaluations, polish | next |
 
 ---
 

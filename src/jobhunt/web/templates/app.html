@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+{% block title %}#{{ app.id }} {{ app.title }}{% endblock %}
+{% block head %}{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% macro token_field() %}<input type="hidden" name="csrf" value="{{ token }}">{% endmacro %}
+{% block body %}
+<p class="muted"><a href="/">&larr; waiting for you</a> · #{{ app.id }} · {{ app.thread_id }}
+  · {% if app.mode == "live" %}<b class="bad">live</b>{% else %}dry run{% endif %}</p>
+<h1>{{ app.title }}</h1>
+<p>{{ app.company }} · {{ app.location }} · <a href="{{ app.url }}" rel="noreferrer noopener" target="_blank">posting</a></p>
+
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if busy %}<div class="msg">Working: this application is running right now. The page refreshes itself.</div>{% endif %}
+{% for r in queued %}<div class="msg">A queued decision ({{ r.kind }}) waits for the daily run.</div>{% endfor %}
+
+{% if payload is none %}
+  {# ---------------------------------------------------------- not waiting #}
+  <div class="card">
+    <b>{{ app.stage }}</b>{% if app.outcome %} · <span class="tag">{{ app.outcome }}</span>{% endif %}
+    {% if values.outcome and values.outcome.reason %}<p>{{ values.outcome.reason }}</p>{% endif %}
+    {% if app.last_error %}
+      <p class="bad">{{ app.last_error }}</p>
+      <form method="post" action="/app/{{ app.id }}/continue">{{ token_field() }}
+        <button>Continue from the last checkpoint</button></form>
+      <p class="muted">A live submit that stopped before its click continues only with
+        <code>jobhunt continue {{ app.id }} --submit</code>.</p>
+    {% endif %}
+  </div>
+  {% set drawer = (values.outcome or {}).get("drawer") %}
+  {% if drawer and drawer.steps %}
+    <h2>Naukri's questions after Apply</h2>
+    <table>{% for s in drawer.steps %}
+      <tr><td>{{ s.question }}</td><td>{{ s.answer if s.answer is not none else "(skipped)" }}</td>
+          <td class="muted">{{ s.source }}</td></tr>{% endfor %}</table>
+  {% endif %}
+
+{% elif payload.kind == "review" %}
+  {# --------------------------------------------------------------- review #}
+  <div class="card">
+    <p><b>{{ payload.question }}</b></p>
+    {% set t = payload.triage %}
+    <p>triage: <span class="tag">{{ t.verdict }}</span> {{ t.reason_code }}
+       {% if t.fit_score is not none %}· fit {{ t.fit_score }}/100{% endif %}</p>
+    <ul>{% for r in t.reasons[:6] %}<li>{{ r }}</li>{% endfor %}</ul>
+    {% if t.judge %}<p class="muted">judge: {{ t.judge }}</p>{% endif %}
+    <form method="post" action="/app/{{ app.id }}/decide">{{ token_field() }}
+      <div class="row"><input type="text" name="note" placeholder="note (optional)">
+        <button class="primary" name="decision" value="approve">Continue with it</button>
+        <button class="danger" name="decision" value="reject">Reject</button></div>
+    </form>
+  </div>
+
+{% elif payload.kind == "questions" %}
+  {# ------------------------------------------------------------ questions #}
+  <form method="post" action="/app/{{ app.id }}/answer" class="card">{{ token_field() }}
+    <p><b>{{ payload.questions | length }} question(s) need your answer.</b>
+       <span class="muted">Your answers are saved to your bank for next time.</span></p>
+    {% for e in payload.errors or [] %}<p class="bad">{{ e }}</p>{% endfor %}
+    {% for q in payload.questions %}
+      <div class="card">
+        <p><b>{{ q.label }}</b> <span class="muted">({{ q.kind }})</span></p>
+        {% if q.options %}
+          {% if q.kind == "multiselect" %}
+            {% for o in q.options %}<label><input type="checkbox" name="q:{{ q.id }}" value="{{ o }}"> {{ o }}</label><br>{% endfor %}
+          {% else %}
+            <select name="q:{{ q.id }}"><option value="">choose...</option>
+              {% for o in q.options %}<option value="{{ o }}" {% if o == q.suggestion %}selected{% endif %}>{{ o }}</option>{% endfor %}
+            </select>
+          {% endif %}
+        {% else %}
+          <input type="text" name="q:{{ q.id }}" value="{{ q.suggestion or '' }}">
+        {% endif %}
+        <p class="muted">why asked: {{ q.why }}{% if q.suggestion %} · suggestion: {{ q.suggestion }}{% endif %}</p>
+      </div>
+    {% endfor %}
+    <div class="row"><button class="primary">Save answers and go on</button>
+      <button class="danger" name="abandon" value="1">Give up this application</button></div>
+  </form>
+
+{% elif payload.kind == "approve" %}
+  {# -------------------------------------------------------------- approve #}
+  {% set p = payload.packet %}
+  {% if payload.error %}<p class="bad">{{ payload.error }}</p>{% endif %}
+  {% if p.mode == "live" %}<div class="live">LIVE: approving this packet with "send it" SENDS the application to {{ p.job.company }}.</div>{% endif %}
+  <div class="card">
+    <p>fit {{ p.triage.fit_score }}/100 · {{ p.triage.summary }}</p>
+    {% if p.triage.gaps %}<p class="muted">gaps: {{ p.triage.gaps | join("; ") }}</p>{% endif %}
+    <p>channel: <span class="tag">{{ p.channel }}</span> · packet <code>{{ payload.packet_hash }}</code></p>
+  </div>
+
+  <h2>Résumé</h2>
+  {% set r = p.resume %}
+  <div class="card">
+    <span class="tag">{{ r.status }}</span>{% if r.reason %} {{ r.reason }}{% endif %}
+    {% if r.file %}· <a href="{{ r.file | artifact }}" target="_blank">{{ r.file.split("/")[-1] }}</a>
+      {% if r.pages %}({{ r.pages }} page(s)){% endif %}{% endif %}
+    {% if r.coverage %}<p class="muted">job keywords covered: {{ r.coverage.before }} &rarr; {{ r.coverage.after }}</p>{% endif %}
+    {% if r.changes %}
+      {% if r.changes.summary.after != r.changes.summary.before %}
+        <p><b>summary</b><br><span class="bad">- {{ r.changes.summary.before }}</span><br>
+           <span class="ok">+ {{ r.changes.summary.after }}</span></p>
+      {% endif %}
+      {% for role in r.changes.roles %}
+        <p><b>{{ role.role }}</b></p>
+        <ul>{% for b in role.bullets %}
+          <li class="{{ 'ok' if b.status == 'rewritten' else ('warn' if b.status == 'reverted' else '') }}">{{ b.text }}
+            {% if b.status == "rewritten" %}<br><span class="muted">from: {{ b["from"] | join(" / ") }}</span>{% endif %}</li>
+        {% endfor %}{% for d in role.dropped %}<li class="bad">dropped: {{ d }}</li>{% endfor %}</ul>
+      {% endfor %}
+    {% endif %}
+  </div>
+
+  <h2>Answers <span class="muted">({{ p.answers.source }})</span></h2>
+  <table>
+    <tr><th>question</th><th>answer</th><th>from</th></tr>
+    {% for i in p.answers["items"] %}
+      <tr><td>{{ i.label }}</td>
+          <td>{% if i.status == "skip" %}<span class="muted">(left blank)</span>{% elif i.answer == "__RESUME__" %}the tailored résumé{% elif i.answer is string %}{{ i.answer }}{% else %}{{ (i.answer or []) | join("; ") }}{% endif %}</td>
+          <td class="muted">{{ i.source }}</td></tr>
+    {% else %}<tr><td colspan="3" class="muted">no questions</td></tr>{% endfor %}
+  </table>
+
+  <h2>Form <span class="tag">{{ p.form.status }}</span></h2>
+  <div class="card">
+    {% if p.form.reason %}<p>{{ p.form.reason }}</p>{% endif %}
+    {% if p.form.fields %}
+      <table><tr><th>field</th><th>wanted</th><th>the form holds</th><th></th></tr>
+        {% for f in p.form.fields %}<tr><td>{{ f.label }}</td><td>{{ f.wanted }}</td><td>{{ f.got }}</td>
+          <td>{% if f.ok %}<span class="ok">&#10003;</span>{% else %}<span class="bad">&#10007;</span>{% endif %}</td></tr>{% endfor %}
+      </table>
+      {% for x in p.form.problems or [] %}<p class="bad">problem: {{ x }}</p>{% endfor %}
+      {% for x in p.form.warnings or [] %}<p class="warn">warning: {{ x }}</p>{% endfor %}
+    {% endif %}
+    {% if p.form.screenshot and (p.form.screenshot | artifact) %}
+      <p><img class="shot" src="{{ p.form.screenshot | artifact }}" alt="the form as filled"></p>{% endif %}
+  </div>
+
+  <form method="post" action="/app/{{ app.id }}/decide" class="card">{{ token_field() }}
+    <input type="hidden" name="packet_hash" value="{{ payload.packet_hash }}">
+    {% if p.mode == "live" %}
+      <input type="hidden" name="live" value="1">
+      <div class="row"><label><input type="checkbox" name="send"> send it</label>
+        <input type="text" name="company" placeholder="type the company name: {{ p.job.company }}"></div>
+    {% endif %}
+    <div class="row"><input type="text" name="note" placeholder="note (optional)">
+      <button class="primary" name="decision" value="approve">{{ "Approve and send" if p.mode == "live" else "Approve" }}</button>
+      <button class="danger" name="decision" value="reject">Reject</button></div>
+  </form>
+
+{% elif payload.kind == "handoff" %}
+  {# -------------------------------------------------------------- handoff #}
+  <div class="card">
+    <p><b>{{ payload.question }}</b></p>
+    {% if payload.reason %}<p>why: {{ payload.reason }}</p>{% endif %}
+    {% if payload.resume.file %}<p>résumé: <a href="{{ payload.resume.file | artifact }}" target="_blank">{{ payload.resume.file.split("/")[-1] }}</a></p>{% endif %}
+    <form method="post" action="/app/{{ app.id }}/done">{{ token_field() }}
+      <div class="row"><input type="text" name="note" placeholder="note (optional)">
+        <button class="primary" name="done" value="applied">I applied</button>
+        <button name="done" value="skipped">Skip it</button></div>
+    </form>
+  </div>
+
+{% elif payload.kind == "check_sent" %}
+  {# ----------------------------------------------------------- check_sent #}
+  <div class="card">
+    <p><b>{{ payload.question }}</b></p>
+    <p class="muted">attempt #{{ payload.attempt_id }}: {{ payload.detail }}</p>
+    {% if payload.screenshot and (payload.screenshot | artifact) %}<p><img class="shot" src="{{ payload.screenshot | artifact }}" alt="after the click"></p>{% endif %}
+    <form method="post" action="/app/{{ app.id }}/sent">{{ token_field() }}
+      <div class="row"><input type="text" name="note" placeholder="how you know (optional)">
+        <button class="primary" name="sent" value="confirmed">It went through</button>
+        <button name="sent" value="not_sent">It was not sent</button></div>
+    </form>
+  </div>
+{% endif %}
+
+{% if values.events %}
+  <h2>What happened</h2>
+  <pre class="muted">{% for e in values.events %}{{ e }}
+{% endfor %}</pre>
+{% endif %}
+{% endblock %}

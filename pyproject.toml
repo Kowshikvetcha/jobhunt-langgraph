@@ -25,6 +25,9 @@ dependencies = [
     "httpx>=0.28",
     # --- Gmail: security codes after a submit (M6b), the tracker (M8) ---
     "google-api-python-client>=2.150",
+    # --- the web console (M9): templates that escape by default, form posts ---
+    "jinja2>=3.1",
+    "python-multipart>=0.0.20",
 ]
 
 [project.scripts]

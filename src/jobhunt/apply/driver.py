@@ -280,6 +280,37 @@ async def continue_(
 
 
 # --------------------------------------------------------------------------
+# queued decisions (M9, ADR-040)
+# --------------------------------------------------------------------------
+class LiveNeedsYou(Exception):
+    """A live approval cannot be applied from a queue: it would end the thread
+    without sending (no submit permission), or send without you watching."""
+
+
+async def apply_request(services: Any, graph: Any, req: dict[str, Any], *,
+                        http: Any = None) -> dict[str, Any]:  # fmt: skip
+    """Apply one queued decision (made in the console while another process
+    held the thread's lease). Never with submit permission."""
+    app_id, p = req["application_id"], req["payload"]
+    kind = req["kind"]
+    if kind == "decide":
+        if p["decision"] == "approve":
+            app = await asyncio.to_thread(services.applications.get, app_id)
+            if app["mode"] == "live":
+                raise LiveNeedsYou(f"application #{app_id} is live: approve it yourself "
+                                   "(console or `jobhunt approve --submit`)")  # fmt: skip
+        return await decide(services, graph, app_id, p["decision"], p.get("note", ""),
+                            packet_hash=p.get("packet_hash"), http=http)  # fmt: skip
+    if kind == "answer":
+        return await answer_questions(services, graph, app_id, p["answers"], http=http)
+    if kind == "handoff":
+        return await answer_handoff(services, graph, app_id, p["done"], p.get("note", ""))
+    if kind == "sent":
+        return await answer_sent(services, graph, app_id, p["sent"], p.get("note", ""))
+    raise ValueError(f"unknown request kind {kind!r}")
+
+
+# --------------------------------------------------------------------------
 # history (time travel, read-only) and pruning
 # --------------------------------------------------------------------------
 async def history(graph: Any, app: dict[str, Any]) -> list[dict[str, Any]]:

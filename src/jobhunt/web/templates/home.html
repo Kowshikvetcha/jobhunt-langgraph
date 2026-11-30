@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Waiting for you{% endblock %}
+{% block body %}
+<h1>Waiting for you</h1>
+{% if status %}
+  <p class="muted">Last daily run {{ status.finished[:16] | replace("T", " ") }} UTC:
+    {% if status.ok %}<span class="ok">no problems</span>{% else %}
+    <span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}
+    · <a href="/run">details</a></p>
+{% else %}
+  <p class="muted">No daily run yet (<code>jobhunt run</code>).</p>
+{% endif %}
+
+{% if waiting %}
+<table>
+  <tr><th>#</th><th>waits for</th><th>job</th><th>company</th><th>since</th><th>mode</th></tr>
+  {% for a in waiting %}
+  <tr>
+    <td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td>
+    <td><span class="tag">{{ a.waiting_kind }}</span></td>
+    <td><a href="/app/{{ a.id }}">{{ a.title }}</a></td>
+    <td>{{ a.company }}</td>
+    <td class="muted">{{ (a.waiting_since or "")[:16] | replace("T", " ") }}</td>
+    <td>{% if a.mode == "live" %}<b class="bad">live</b>{% else %}<span class="muted">dry run</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>Nothing waits for you.</p>
+{% endif %}
+
+{% if stuck %}
+<h2>Stopped on an error</h2>
+<table>
+  {% for a in stuck %}
+  <tr><td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td><td>{{ a.job_id }}</td>
+      <td class="bad">{{ (a.last_error or "")[:160] }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% if queued %}
+<h2>Queued decisions</h2>
+<p class="muted">Made while the daily run was busy with that application; the run applies them.</p>
+<table>
+  {% for r in queued %}
+  <tr><td><a href="/app/{{ r.application_id }}">#{{ r.application_id }}</a></td><td>{{ r.kind }}</td>
+      <td class="muted">{{ r.created_at[:16] | replace("T", " ") }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% if recent %}
+<h2>Recently ended</h2>
+<table>
+  {% for a in recent %}
+  <tr><td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td><td>{{ a.title }}</td><td>{{ a.company }}</td>
+      <td><span class="tag">{{ a.outcome }}</span></td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

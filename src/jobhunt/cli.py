@@ -270,6 +270,18 @@ def doctor() -> None:
         "does not label" if fa.enabled else "off: such forms are handed to you (\\[form_agent])",
     )  # fmt: skip
 
+    # --- the daily run (M9) ---
+    from jobhunt.runner import read_status
+
+    last_run = read_status(services.settings.paths)
+    table.add_row(
+        "daily run",
+        _status(None if last_run is None else last_run["ok"]),
+        "never run: `jobhunt run`, then `jobhunt schedule`" if last_run is None
+        else f"{last_run['finished'][:16]}: "
+        + ("ok" if last_run["ok"] else f"{len(last_run['problems'])} problem(s)"),
+    )  # fmt: skip
+
     # --- the tracker (M8) ---
     last = services.mail.last_run() if services.mail is not None else None
     table.add_row(
@@ -1378,6 +1390,98 @@ def progress(limit: Annotated[int, typer.Option(help="How many.")] = 50) -> None
     console.print(table)
     if not rows:
         console.print("no applications sent yet")
+
+
+# --------------------------------------------------------------------------
+# The daily run, the console and the scheduled task (M9)
+# --------------------------------------------------------------------------
+@app.command()
+def run(
+    step: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Only this step (repeatable): discover, triage, continue, apply, requests, track."
+        ),
+    ] = None,
+    toast: Annotated[bool, typer.Option(help="A Windows notification at the end.")] = True,
+) -> None:
+    """The daily run: discover, triage, stopped applications, new ones within
+    [caps], your queued decisions, the tracker (M9). Never submits.
+    Exit code 1 when a step had problems (state/run_status.json)."""
+    from jobhunt.core.tracing import traced
+    from jobhunt.runner import RunnerBusy, run_daily
+
+    services = default_services()
+    try:
+        with traced(services.settings, tags=["daily-run"]):
+            status = asyncio.run(
+                run_daily(services, steps=step, toast=toast,
+                          emit=lambda line: console.print(line, highlight=False))
+            )  # fmt: skip
+    except RunnerBusy as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+    waiting = ", ".join(f"{v} {k}" for k, v in sorted(status["waiting"].items())) or "nothing"
+    verdict = "[green]no problems[/]" if status["ok"] else \
+        f"[red]{len(status['problems'])} problem(s)[/]"  # fmt: skip
+    console.print(f"\n{verdict}. Waiting for you: {waiting} (`jobhunt console`).")
+    if not status["ok"]:
+        raise typer.Exit(1)
+
+
+@app.command("console")
+def console_cmd(
+    port: Annotated[int, typer.Option(help="Port (default: [console] port).")] = 0,
+    open_: Annotated[bool, typer.Option("--open", help="Open it in your browser.")] = False,
+) -> None:
+    """The web console on http://127.0.0.1 (M9): what waits for you, decided in a browser."""
+    import webbrowser
+
+    import uvicorn
+
+    from jobhunt.web.app import create_app
+
+    services = default_services()
+    p = port or services.settings.console.port
+    url = f"http://127.0.0.1:{p}"
+    console.print(f"console at [bold]{url}[/] (Ctrl+C stops it)")
+    if open_:
+        webbrowser.open(url)
+    # LEARN: no reload and one worker: the M0 spike showed that keeps the
+    # Proactor event loop on Windows, which Playwright's browser needs.
+    uvicorn.run(create_app(services), host="127.0.0.1", port=p, log_level="warning")
+
+
+@app.command()
+def schedule(
+    at: Annotated[str, typer.Option(help="Time of day, HH:MM.")] = "09:30",
+    name: Annotated[str, typer.Option(help="Task name.")] = "jobhunt-daily",
+    install: Annotated[bool, typer.Option(help="Create (or replace) the task now.")] = False,
+    remove: Annotated[bool, typer.Option(help="Delete the task.")] = False,
+) -> None:
+    """The Windows scheduled task for the daily run: shows the command, or runs it."""
+    import subprocess
+
+    root = default_services().settings.paths.root
+    script = root / "scripts" / "jobhunt_daily.cmd"
+    create = ["schtasks", "/Create", "/TN", name, "/SC", "DAILY", "/ST", at, "/IT", "/F",
+              "/TR", f'"{script}"']  # fmt: skip
+    delete = ["schtasks", "/Delete", "/TN", name, "/F"]
+    if remove or install:
+        done = subprocess.run(delete if remove else create, capture_output=True, text=True,  # noqa: S603
+                              check=False)  # fmt: skip
+        console.print((done.stdout or done.stderr).strip(), highlight=False)
+        raise typer.Exit(done.returncode)
+    console.print("The daily run as a Windows scheduled task. Run this once (PowerShell):\n")
+    console.print(" ".join(create), highlight=False, soft_wrap=True)
+    console.print(
+        "\n[dim]/IT: it runs only while you are logged on (the automation Chrome and the "
+        "notification need your session). It runs scripts/jobhunt_daily.cmd: the project's "
+        ".venv, UTF-8, a log per day in state/logs.[/]\n"
+        "[yellow]First switch the old pipeline's task off[/] (it drives the same Chrome):\n"
+        "  schtasks /Change /TN jobhunt-naukri-daily /DISABLE",
+        highlight=False,
+    )
 
 
 answers_app = typer.Typer(help="Your bank of screening-question answers (the Store).")

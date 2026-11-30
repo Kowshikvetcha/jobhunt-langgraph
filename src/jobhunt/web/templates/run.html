@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Daily run{% endblock %}
+{% block body %}
+<h1>Daily run</h1>
+{% if status %}
+  <p>{{ status.started[:16] | replace("T", " ") }} → {{ status.finished[:16] | replace("T", " ") }} UTC ·
+    {% if status.ok %}<span class="ok">no problems</span>{% else %}<span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}</p>
+  {% for p in status.problems %}<p class="bad">! {{ p }}</p>{% endfor %}
+  <table>
+    <tr><th>step</th><th>status</th><th>seconds</th><th>what it did</th></tr>
+    {% for s in status.steps %}
+    <tr><td>{{ s.name }}</td>
+        <td class="{{ 'ok' if s.status == 'ok' else ('muted' if s.status == 'skipped' else 'bad') }}">{{ s.status }}</td>
+        <td>{{ s.seconds }}</td><td>{{ s.detail }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if status.waiting %}<p>Waiting for you: {% for k, v in status.waiting.items() %}{{ v }} {{ k }}{{ ", " if not loop.last }}{% endfor %} · <a href="/">see them</a></p>{% endif %}
+{% else %}
+  <p class="muted">No daily run yet. Run <code>jobhunt run</code>, or schedule it (<code>jobhunt schedule</code>).</p>
+{% endif %}
+
+{% if history %}
+<h2>Earlier runs</h2>
+<table>
+  <tr><th>started</th><th>result</th><th>problems</th></tr>
+  {% for h in history %}
+  <tr><td>{{ h.started[:16] | replace("T", " ") }}</td>
+      <td class="{{ 'ok' if h.ok else 'bad' }}">{{ "ok" if h.ok else "problems" }}</td>
+      <td class="muted">{{ h.problems | join(" · ") }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+{% endblock %}

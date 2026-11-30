@@ -247,6 +247,22 @@ MIGRATIONS: list[str] = [
         updated_at TEXT NOT NULL
     );
     """,
+    # 7 — M9: decisions made while another process held the thread's lease
+    """
+    -- The console queues a decision here when the daily run is advancing that
+    -- very thread; the run applies it when it is done (ADR-040). A live
+    -- approval is never queued: permission to submit belongs to a run you start.
+    CREATE TABLE resume_requests (
+        id             INTEGER PRIMARY KEY,
+        application_id INTEGER NOT NULL REFERENCES applications(id),
+        kind           TEXT NOT NULL CHECK (kind IN ('decide', 'answer', 'handoff', 'sent')),
+        payload        TEXT NOT NULL,           -- JSON: the decision and its fields
+        created_at     TEXT NOT NULL,
+        done_at        TEXT,
+        result         TEXT                     -- what applying it did
+    );
+    CREATE INDEX resume_requests_open ON resume_requests(done_at);
+    """,
 ]
 
 

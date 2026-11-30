@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Progress and mail{% endblock %}
+{% block body %}
+<h1>Progress</h1>
+<p class="muted">Where each job you applied to stands, from its mail (the tracker).</p>
+<table>
+  <tr><th>job</th><th>company</th><th>title</th><th>stage</th><th>since</th><th>mails</th></tr>
+  {% for r in rows %}
+  <tr><td>{{ r.job_id }}</td><td>{{ r.company }}</td><td>{{ r.title }}</td>
+      <td><span class="tag">{{ r.stage }}</span></td>
+      <td class="muted">{{ (r.stage_at or r.applied_at or "")[:10] }}</td><td>{{ r.mails }}</td></tr>
+  {% else %}
+  <tr><td colspan="6" class="muted">No applications sent yet.</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Read new mail</h2>
+{% if gmail %}
+  <button id="track" class="primary">Run the tracker now</button>
+  <pre id="log" class="muted"></pre>
+  <script>
+    // Server-Sent Events: each line is one item from the tracker graph's astream().
+    document.getElementById("track").onclick = function () {
+      const log = document.getElementById("log");
+      this.disabled = true; log.textContent = "";
+      const es = new EventSource("/track/stream?csrf={{ token | urlencode }}");
+      es.onmessage = (e) => {
+        const d = JSON.parse(e.data);
+        let line = d.step;
+        if (d.step === "fetched") line = `read ${d.new} new message(s)`;
+        else if (d.step === "screened") line = `${d.ignored} not about an application, ${d.to_sort} to sort`;
+        else if (d.step === "sorted_one") line = `  ${d.category || d.status}  ${d.id}` + (d.why ? `  (${d.why})` : "");
+        else if (d.step === "done") line = `done: ${d.matched} matched, ${d.unmatched.length} not matched`;
+        else if (d.step === "error") line = `stopped: ${d.error}`;
+        log.textContent += line + "\n";
+      };
+      es.addEventListener("end", () => { es.close(); location.reload(); });
+      es.onerror = () => { es.close(); };
+    };
+  </script>
+{% else %}
+  <p class="muted">No Gmail token: set <code>[gmail] token_path</code> in data/preferences.toml.</p>
+{% endif %}
+
+{% if unmatched %}
+<h2>Mail not tied to a job</h2>
+<table>
+  <tr><th>received</th><th>category</th><th>company / subject</th><th>why</th><th>tie it to job id</th></tr>
+  {% for m in unmatched %}
+  <tr><td class="muted">{{ m.received_at[:10] }}</td><td><span class="tag">{{ m.category }}</span></td>
+      <td>{{ m.company or m.subject }}</td><td class="muted">{{ m.reason or "" }}</td>
+      <td><form method="post" action="/mail/{{ m.id }}/link" class="inline">
+            <input type="hidden" name="csrf" value="{{ token }}">
+            <input type="text" name="job_id" placeholder="job id"> <button>Link</button></form></td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Recent mail</h2>
+<table>
+  <tr><th>received</th><th>category</th><th>company / subject</th><th>quote</th><th>job</th></tr>
+  {% for m in recent %}
+  <tr><td class="muted">{{ m.received_at[:10] }}</td><td><span class="tag">{{ m.category }}</span></td>
+      <td>{{ m.company or m.subject }}</td><td class="muted">{{ (m.evidence or "")[:120] }}</td>
+      <td>{{ m.job_id or "" }}</td></tr>
+  {% else %}
+  <tr><td colspan="5" class="muted">Nothing yet.</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

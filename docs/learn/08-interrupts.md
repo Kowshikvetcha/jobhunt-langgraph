@@ -151,9 +151,10 @@ a new packet with a new hash, and nothing is sent without your answer to it.
 - **Pending work must be listable without opening threads.** Opening every
   thread to ask "are you waiting?" does not scale to a console listing
   hundreds; mirroring the waiting state into SQL after each run does.
-- **Not built yet**: when the lease is held, a queued resume request that the
-  runner applies later (planned with the daily runner, M9). Today the second
-  process is told to try again.
+- **When the lease is held** (M9): the console queues your decision
+  (`resume_requests`) and the daily run applies it when it is free; a live
+  approval is never queued ([chapter 16](16-serving-graphs.md)). The CLI is
+  told to try again.
 
 ## Try it
 

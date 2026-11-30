@@ -55,6 +55,9 @@ flowchart LR
   not about an application (never downloaded), an LLM sorts the rest **several
   emails per call**, every answer is checked against its own email, **code**
   ties each mail to your application, and each job's stage moves on.
+- **the daily run** (M9) calls all of them in order every morning, within the
+  day's caps, and never submits; the **web console** answers every pause in
+  your browser through the same functions as the CLI.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -490,7 +493,43 @@ Command: `uv run jobhunt track` → `cli.track()` streams
 `jobhunt mail list` / `mail link <mail> <job>` / `progress` read and fix the
 same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 
-## 14. Cross-cutting pieces
+## 14. The daily run and the web console (M9)
+
+**`jobhunt run`** → `cli.run()` → `runner.run_daily()` ([runner.py](../src/jobhunt/runner.py)):
+
+1. takes `state/runner.lock` (`FileLock`; another run → `RunnerBusy`);
+2. for each name in `[runner] steps`: `_one()` runs `STEPS[name](ctx, report)`
+   under `asyncio.wait_for(step_minutes)`; a failure or timeout becomes the
+   report's status and problems, and the next step runs:
+   - `step_discover`: `chrome_ready()` if Naukri is on (else `include_sites=False`
+     and a problem), then the discover graph; a `site:` error is a problem;
+   - `step_triage`: the triage graph with its `SqliteCache`;
+   - `step_continue`: `applications.stuck()` → `driver.continue_()` (no submit permission);
+   - `step_apply`: per channel, `[caps]` − `opened_today_by_channel()` →
+     `applications.candidates(left, channel)` → `driver.start(..., [runner] mode)`;
+   - `step_requests`: `open_requests()` → `driver.apply_request()` (a live
+     approval raises `LiveNeedsYou`) → `finish_request()`;
+   - `step_track`: the tracker graph, if Gmail is configured;
+3. `waiting_counts()`, `write_status()` (state/run_status.json + history),
+   `toast_text()` → `notify.toast()`; exit code 1 on problems.
+
+**`jobhunt console`** → uvicorn (127.0.0.1, no reload) → `web.app.create_app()`
+([web/app.py](../src/jobhunt/web/app.py)):
+
+- `local_only` middleware (Host), `checked_form()` (token, Origin) on every POST;
+- `/` and `/apps` read the applications table; `/app/{id}` reads the row and
+  `aget_state(...).interrupts` and renders [templates/app.html](../src/jobhunt/web/templates/app.html)
+  by the pause's kind;
+- POST `/app/{id}/decide|answer|done|sent|continue` → `schedule()` →
+  `resume_later()` as a background task: the driver call; `Busy` → queue the
+  request (`queue_request`), unless it is a live approval;
+- `/track/stream` streams the tracker (SSE); `/artifacts/...` serves screenshots
+  and résumés from `state/artifacts` only.
+
+**`jobhunt schedule`** prints the `schtasks` line for
+[scripts/jobhunt_daily.cmd](../scripts/jobhunt_daily.cmd).
+
+## 15. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -507,7 +546,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | The form agent | [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) | the one agent: read-only tools, structured answer of keys and snippet ids, every claim checked; only where code cannot read a form |
 | The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach (Naukri always attaches); snapshots on failure |
 
-## 15. How it is tested
+## 16. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -547,6 +586,11 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
   (tests/fakes.py), a fake that sorts each email from its own text and can
   leave one out, invent a quote or swap two answers
   ([test_tracker.py](../tests/test_tracker.py)).
+- **The daily run and the console:** [test_runner.py](../tests/test_runner.py)
+  (every step, caps across runs, a failing step, a timeout, the lock, Naukri
+  without Chrome, continue, the queue) and [test_console.py](../tests/test_console.py)
+  (FastAPI's `TestClient`: pages, every decision, the token/Origin/Host checks,
+  a live approval's two acts, busy → queued, files, SSE).
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
@@ -555,7 +599,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 16. Where to change things
+## 17. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -578,6 +622,8 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | see what a real form looks like to the reader | `portal.read_form()` on its URL (read-only) | add what you find to `tests/fixtures/portal_form.html` |
 | stop using the form agent | `[form_agent] enabled = false` in `data/preferences.toml` | such forms are handed to you |
 | record a job you applied to yourself | `jobhunt done <#> applied` (a hand-off) | `jobhunt attempts` |
+| run everything every morning | `jobhunt schedule` (then run the printed `schtasks` line once); `[runner]` and `[caps]` in `data/preferences.toml` | `jobhunt run` by hand first; `state/run_status.json` |
+| decide in a browser | `jobhunt console --open` | `[console] port` |
 | read replies about your applications | `[gmail] token_path` in `data/preferences.toml` | `jobhunt track`, then `jobhunt progress` |
 | ignore more kinds of mail, or follow another ATS's mail | `[tracker] ignore_subjects` / `ats_domains` in `data/preferences.toml` | `jobhunt track --no-llm` and `jobhunt mail list --all` |
 | tie a mail to a job yourself | `jobhunt mail link <mail id> <job id>` | `jobhunt progress` |
@@ -586,7 +632,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | change how the drawer is read | `READ_JS`, `wait_next`, `write` in `apply/channels/naukri.py` | the same widget in `tests/fixtures/naukri_job.html` and a test in `test_naukri_flow.py` |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 17. Suggested reading order
+## 18. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -621,6 +667,8 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
    [tracker/nodes.py](../src/jobhunt/tracker/nodes.py),
    [tracker/prompts.py](../src/jobhunt/tracker/prompts.py) and
    [tracker/rules.py](../src/jobhunt/tracker/rules.py).
-12. [core/context.py](../src/jobhunt/core/context.py) and
+12. [runner.py](../src/jobhunt/runner.py), then [web/app.py](../src/jobhunt/web/app.py)
+   and [web/templates/app.html](../src/jobhunt/web/templates/app.html).
+13. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-13. Any test file next to what you just read.
+14. Any test file next to what you just read.

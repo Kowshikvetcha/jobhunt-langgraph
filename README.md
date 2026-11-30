@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 8 (Gmail tracker).** Discover fetches every configured
+> **Status: Milestone 9 (daily run + web console).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -36,7 +36,10 @@ documented next to the code that uses it.
 > tracker reads your Gmail: rules ignore what is not about an application
 > (unread), an LLM sorts the rest in checked batches (masked excerpts), code
 > ties each mail to your application, and `jobhunt progress` shows where every
-> job stands (M8). See the [roadmap](docs/learn/00-roadmap.md).
+> job stands (M8). A daily run (`jobhunt run`, a Windows scheduled task) calls
+> every graph in order within the day's caps, never submits, and says what
+> waits for you; a local web console answers every pause in the browser (M9).
+> See the [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
 
@@ -96,6 +99,9 @@ uv run jobhunt discover --only site:naukri   # Naukri, in your automation Chrome
 uv run jobhunt track                     # replies about your applications, from Gmail (M8)
 uv run jobhunt mail list --unmatched     # mail it could not tie to a job; `mail link <mail> <job>`
 uv run jobhunt progress                  # where each job you applied to stands
+uv run jobhunt run                       # the daily run: every step in order, never submits (M9)
+uv run jobhunt console --open            # the web console on http://127.0.0.1:8765
+uv run jobhunt schedule                  # the Windows task that runs it daily (prints the command)
 uv run jobhunt answers list              # your answer bank; --search "notice period"
 uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)
@@ -126,6 +132,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [13 Side effects](docs/learn/13-side-effects.md) | at most once: write-ahead attempts, a partial unique index, permission in context vs mode in state, a human for the unknown; a click that may itself apply (Naukri, M7) |
 | [14 Agents](docs/learn/14-agents.md) | `create_agent`, tools with `ToolRuntime`, `ToolStrategy`, middleware, prompt injection, an agent that only reads |
 | [15 Classification and streaming](docs/learn/15-classification-streaming.md) | rules before the model, several items per LLM call and checking the answers, `Send` over batches, stream modes, privacy for mail |
+| [16 Serving graphs](docs/learn/16-serving-graphs.md) | a runner that calls graphs, leases and a queue between processes, resuming threads from a web request, SSE, your own server vs the Agent Server, a safe local console |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

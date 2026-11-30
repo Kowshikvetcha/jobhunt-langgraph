@@ -82,6 +82,12 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Cross-talk** | In a several-items-per-call answer, one item's facts written on another. Caught by requiring a quote from that very item. (M8) |
 | **Screen** (this repo) | The tracker's rules over sender, subject and snippet that decide whether a mail is read further; ignored mail is never downloaded. (M8) |
 | **Job progress** (this repo) | Where a sent application stands from its mail: applied < confirmation < assessment < interview < offer; a rejection ends it. `jobhunt progress`. (M8) |
+| **Daily run** (this repo) | `jobhunt run`: plain Python that calls the graphs in order (discover, triage, continue, apply, requests, track), each step under its own time limit, its outcome recorded in state/run_status.json. Never submits. (M9) |
+| **Queued decision** (this repo) | A decision made in the console while another process held the thread's lease, stored in `resume_requests` and applied by the daily run. A live approval is never queued. (M9) |
+| **Background task** | Work a web handler schedules to run after its response is sent (FastAPI `BackgroundTasks`): the console resumes a thread that way, so a page never waits minutes. (M9) |
+| **Server-Sent Events (SSE)** | A response that stays open and sends `data: ...` lines; the browser's `EventSource` receives each. The console streams the tracker's `astream` this way. (M9) |
+| **Agent Server** | LangGraph's server for graphs (behind `langgraph dev` and deployments): threads, runs, interrupts and streaming over HTTP. This repo serves its own small console instead (ADR-040). (M9) |
+| **CSRF / DNS rebinding** | Ways a page on another site makes your browser act on a local server: posting a form to it, or a domain that resolves to 127.0.0.1. Stopped by a form token and a Host check. (M9) |
 | **Withdrawn** (this repo) | `attempts.withdrawn()`: a recorded Naukri click turned into "not sent" because the drawer was closed before its Save AND the job page offers Apply again. The one automatic "not sent" after a click. (M7) |
 | **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M1 job upserts; M6b submits) |
 | **ADR** | Architecture Decision Record: a short document recording one decision, its alternatives and trade-offs (`docs/decisions/`). |

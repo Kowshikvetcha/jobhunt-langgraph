@@ -16,9 +16,14 @@ Decisions behind it: [docs/decisions](decisions/README.md).
 | `form_agent` | `create_agent` inside the `read_form` node, stateless (`checkpointer=False`) | reads a form code cannot: read-only tools (list fields, text near a field, reveal the form), answers with field keys and snippet ids only, every claim checked; never fills or submits | ✅ M6c |
 | `tracker` | none (one-shot run) | Gmail since the last run → rules screen (sender, subject, snippet; ignored mail never downloaded) → `classify` per batch (`Send`; one structured LLM call per batch; every answer checked, re-asked alone) → code matches mail to your application → job progress (forward only) | ✅ M8 |
 
-The daily runner is plain Python that invokes these graphs with their own
-thread ids. Per-job threads must be top-level, because an interrupt inside a
-subgraph pauses the whole parent thread.
+The **daily run** (`jobhunt run`, `runner.py`, ✅ M9) is plain Python that
+invokes these graphs with their own thread ids: discover → triage → continue
+(stopped applications) → apply (new threads within `[caps]` per channel) →
+requests (decisions queued in the console) → tracker; a time limit and a record
+per step, `state/run_status.json`, a Windows toast, never a submit. Per-job
+threads must be top-level, because an interrupt inside a subgraph pauses the
+whole parent thread. The **web console** (`jobhunt console`, `web/app.py`, ✅ M9)
+answers every pause through the same driver functions as the CLI (ADR-039/040).
 
 ## Layers
 
@@ -26,7 +31,8 @@ subgraph pauses the whole parent thread.
 flowchart TB
     subgraph Interfaces
         CLI[CLI - Typer]
-        WEB[Web console - FastAPI/HTMX - M9]
+        WEB[Web console - FastAPI + Jinja2, 127.0.0.1 - M9]
+        RUN[Daily run - runner.py, Windows task - M9]
         STUDIO[LangGraph Studio - langgraph dev]
     end
     subgraph Graphs
@@ -55,6 +61,7 @@ flowchart TB
     BRW[form browser - M6a: launch Chrome, or attach over CDP; browser.lock. Naukri always attaches - M7]
     CLI --> G
     WEB --> G
+    RUN --> G
     STUDIO --> G
     G --> CTX
     CTX --> MOD & BUD & JOB & HTTP
@@ -87,6 +94,7 @@ flowchart TB
 | `mail` | one row per Gmail message the tracker saw: ignored / pending / classified / unclassified, category, company, role, a short quote, the job it is about (no bodies) (ADR-037/038) | M8 |
 | `mail_runs` | one row per tracker run, with where the next run starts | M8 |
 | `job_progress` | where each job you applied to stands, from its mail (forward only; a rejection ends it) | M8 |
+| `resume_requests` | decisions made in the console while the daily run held that thread's lease; the run applies them (never a live approval) (ADR-040) | M9 |
 
 ## Where things live
 
@@ -103,6 +111,8 @@ flowchart TB
 | `src/jobhunt/answers/` | answers subgraph: `facts.py` (`data/facts.toml` model), `questions.py` (reading forms), `resolvers.py` (rules, option fitting), `bank.py` (the Store), `prompts.py`, `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/tracker/` | tracker graph: `rules.py` (screen, company keys, match, stages), `prompts.py` (`MailBatch`, masked excerpts, the batch check), `state.py`, `nodes.py`, `graph.py`; its record in `core/mail_store.py` |
 | `src/jobhunt/tailor/` | tailor subgraph: `resume.py` (master résumé, ids, masked view), `select.py` (ported rules), `prompts.py` (`Draft` with citations, `FactCheck`), `checks.py` (rules, repair), `render.py` (HTML, PDF), `state.py`, `nodes.py`, `graph.py` |
+| `src/jobhunt/runner.py` | the daily run: its steps, the status file, the toast (`core/notify.py`) |
+| `src/jobhunt/web/` | the web console: `app.py` (routes, safety, background resumes, SSE), `templates/` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
 | `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |
 | `docs/learn/` | concept chapters; `docs/decisions/` ADRs; `docs/graphs/` generated diagrams |

@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+  A local stand-in for a "generic" ATS form (Lever / Ashby / Workable style),
+  used by tests/test_portal_form.py and tests/test_portal_flow.py. It has one
+  of every control the generic filler handles:
+    labelled text inputs (label[for] and a wrapping <label>), a tel input,
+    a file input, a radio group in a fieldset, a native <select> with a
+    placeholder, Ashby-style Yes/No <button aria-pressed> pairs, a combobox
+    whose suggestions are "geocoded" (a typed value that is not CHOSEN is
+    cleared on blur, like react-select), a field inside an OPEN shadow root,
+    a consent checkbox, an optional textarea and an optional field with no label.
+  Plus the shapes the live read of real Lever / Workable forms showed (M6c):
+    a <label> that also holds an upload button's text, a custom question
+    card whose question is a <div> (and whose placeholder is no question),
+    a leading "* " required marker, and a read-only combobox named by
+    aria-labelledby next to an icon-only <label>.
+  The submit button counts presses (window.__submits) and, by window.SUBMIT_MODE,
+  shows a confirmation ("confirm") or nothing ("silent"). Nothing leaves the page.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>Data Engineer - Acme</title>
+<style>
+  body { font-family: sans-serif; width: 700px; margin: 20px; }
+  .field { margin: 10px 0; }
+  ul[role=listbox] { border: 1px solid #999; margin: 0; padding: 0; list-style: none; }
+  li[role=option] { padding: 4px; cursor: pointer; }
+  button[aria-pressed=true] { background: #333; color: #fff; }
+</style>
+</head>
+<body>
+<h1>Data Engineer</h1>
+<!-- EXTRA -->
+<form id="application">
+  <div class="field"><label for="name">Full name *</label><input id="name" name="name" required></div>
+  <div class="field"><label>* Email<input type="email" name="email" required></label></div>
+  <div class="field"><label for="phone">Phone</label><input id="phone" name="phone" type="tel"></div>
+  <div class="field"><label for="resume">Resume/CV *</label><input id="resume" name="resume" type="file" required></div>
+  <div class="field"><label>LinkedIn URL<input name="urls[LinkedIn]"></label></div>
+  <!-- Lever: a <label> that also holds the upload button's text -->
+  <div class="field"><label><div class="application-label">Cover letter</div><div class="application-field"><a class="upload"><span>ATTACH COVER LETTER</span><input type="file" name="cover"></a></div></label></div>
+  <!-- Lever: a custom question card; its question is a <div>, its placeholder is no question -->
+  <ul><li class="application-question"><div><div class="application-label"><div class="text">Anything else we should know?</div></div><div class="application-field"><input name="cards[q1][field0]" placeholder="Type your response"></div></div></li></ul>
+  <!-- Workable: a read-only combobox named by aria-labelledby, next to an icon-only <label> -->
+  <div class="field">
+    <span id="hear_label">How did you hear about this role?</span>
+    <label for="hear"><svg width="10" height="10"><desc><p>SVGs not supported by this browser.</p></desc></svg></label>
+    <input id="hear" role="combobox" aria-labelledby="hear_label" aria-autocomplete="list" readonly placeholder="Select an option">
+    <ul id="hear-list" role="listbox" hidden>
+      <li role="option">Job board</li><li role="option">Company website</li><li role="option">A friend</li>
+    </ul>
+  </div>
+  <fieldset class="field">
+    <legend>Will you now or in the future require visa sponsorship? *</legend>
+    <label><input type="radio" name="sponsorship" value="yes" required> Yes</label>
+    <label><input type="radio" name="sponsorship" value="no"> No</label>
+  </fieldset>
+  <div class="field">
+    <label for="source">How did you hear about us?</label>
+    <select id="source" name="source">
+      <option value="">Select...</option>
+      <option value="li">LinkedIn</option>
+      <option value="web">Company website</option>
+      <option value="ref">Referral</option>
+    </select>
+  </div>
+  <div class="field">
+    <div class="heading">Are you willing to work during US hours?</div>
+    <div class="yesno">
+      <button type="button" aria-pressed="false">Yes</button>
+      <button type="button" aria-pressed="false">No</button>
+    </div>
+  </div>
+  <div class="field">
+    <label for="loc">Current location</label>
+    <input id="loc" name="location" role="combobox" aria-autocomplete="list" autocomplete="off">
+    <ul id="loc-list" role="listbox" hidden></ul>
+  </div>
+  <notice-field class="field"></notice-field>
+  <div class="field"><label><input type="checkbox" name="consent" required> I have read and agree to the privacy policy</label></div>
+  <div class="field"><label for="comments">Additional information</label><textarea id="comments" name="comments"></textarea></div>
+  <div class="field"><input name="extra_unlabelled"></div>
+  <button type="submit" id="submit">Submit application</button>
+</form>
+<script>
+  window.__submits = 0;
+  window.__submitted = false;
+  customElements.define('notice-field', class extends HTMLElement {
+    constructor() {
+      super();
+      const root = this.attachShadow({mode: 'open'});
+      root.innerHTML = '<label for="notice">Notice period</label><input id="notice" name="notice" required>';
+    }
+  });
+  // Ashby-style Yes/No buttons
+  document.querySelectorAll('.yesno').forEach(group => {
+    group.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+      group.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false'));
+      b.setAttribute('aria-pressed', 'true');
+    }));
+  });
+  // A combobox with geocoded suggestions; a value must be CHOSEN, typing is not enough
+  const PLACES = ['Example City Heights, Other State', 'Example City, Example State, Example Land',
+                  'New Example City, Example Land'];
+  const loc = document.getElementById('loc'), list = document.getElementById('loc-list');
+  let committed = '';
+  loc.addEventListener('input', () => {
+    const q = loc.value.trim().toLowerCase();
+    list.innerHTML = '';
+    if (!q) { list.hidden = true; return; }
+    for (const p of PLACES.filter(p => p.toLowerCase().includes(q))) {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.textContent = p;
+      li.addEventListener('mousedown', e => { e.preventDefault(); committed = p; loc.value = p; list.hidden = true; });
+      list.appendChild(li);
+    }
+    list.hidden = !list.children.length;
+  });
+  loc.addEventListener('blur', () => setTimeout(() => {
+    if (loc.value !== committed) loc.value = '';
+    list.hidden = true;
+  }, 50));
+  // the read-only combobox: opens on click or ArrowDown, a click on an option chooses it
+  const hear = document.getElementById('hear'), hearList = document.getElementById('hear-list');
+  const openHear = () => { hearList.hidden = false; };
+  hear.addEventListener('click', openHear);
+  hear.addEventListener('keydown', e => { if (e.key === 'ArrowDown') openHear(); if (e.key === 'Escape') hearList.hidden = true; });
+  hearList.querySelectorAll('li').forEach(li => li.addEventListener('mousedown', e => {
+    e.preventDefault(); hear.value = li.textContent; hearList.hidden = true; }));
+  document.getElementById('application').addEventListener('submit', e => {
+    e.preventDefault();
+    window.__submits += 1;
+    window.__submitted = true;
+    if (window.SUBMIT_MODE === 'confirm') {
+      document.body.innerHTML = '<h2>Thank you for applying!</h2><p>We have received your application.</p>';
+    }
+  });
+</script>
+</body>
+</html>

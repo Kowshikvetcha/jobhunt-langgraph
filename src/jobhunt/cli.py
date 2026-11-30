@@ -244,6 +244,15 @@ def doctor() -> None:
         table.add_row("unresolved submits", _status(not open_ or None),
                       f"{len(open_)} waiting for `jobhunt sent`" if open_ else "none")  # fmt: skip
 
+    # --- other ATS forms (M6c) ---
+    fa = services.settings.form_agent
+    table.add_row(
+        "form agent",
+        _status(True if fa.enabled else None),
+        f"on (role {fa.role}, ≤{fa.max_model_calls} model calls): reads forms the page "
+        "does not label" if fa.enabled else "off: such forms are handed to you (\\[form_agent])",
+    )  # fmt: skip
+
     console.print(table)
 
 
@@ -738,7 +747,7 @@ def _print_resume(r: dict) -> None:
 
 FORM_STYLE = {"filled": "green", "problems": "red", "error": "red", "refused": "red",
               "blocked": "yellow", "unavailable": "yellow", "not_supported": "dim",
-              "skipped": "dim", "not_filled": "dim"}  # fmt: skip
+              "handoff": "yellow", "skipped": "dim", "not_filled": "dim"}  # fmt: skip
 
 
 def _print_form(f: dict) -> None:
@@ -749,7 +758,8 @@ def _print_form(f: dict) -> None:
     if not f.get("fields"):
         return
     ok = sum(1 for x in f["fields"] if x["ok"])
-    console.print(f"  {ok}/{len(f['fields'])} fields read back as approved · dry run: "
+    by = f" · questions read from {f['read_by']}" if f.get("read_by") else ""
+    console.print(f"  {ok}/{len(f['fields'])} fields read back as approved{by} · dry run: "
                   "nothing was submitted", highlight=False)  # fmt: skip
     table = Table("field", "wanted", "the form holds", "", show_lines=False)
     for x in f["fields"]:
@@ -789,6 +799,16 @@ def _print_payload(app: dict, payload: dict) -> None:
             console.print(f"screenshot after the click: {payload['screenshot']}", highlight=False)
         console.print(f"[dim]Answer: `jobhunt sent {app['id']} confirmed` or "
                       f"`jobhunt sent {app['id']} not_sent`[/]")  # fmt: skip
+        return
+    if kind == "handoff":
+        console.print(f"\n[bold yellow]{payload['question']}[/]", highlight=False)
+        if payload.get("reason"):
+            console.print(f"why: {payload['reason']}", highlight=False)
+        r = payload.get("resume") or {}
+        if r.get("file"):
+            console.print(f"résumé: {r['file']} ({r.get('status')})", highlight=False)
+        console.print(f"[dim]Then: `jobhunt done {app['id']} applied` or "
+                      f"`jobhunt done {app['id']} skipped`[/]")  # fmt: skip
         return
     if kind == "questions":
         console.print(f"\n{len(payload['questions'])} question(s) need your answer:")
@@ -1041,6 +1061,27 @@ def sent(
 
     async def run(services, graph, http):
         _print_app_line(await driver.answer_sent(services, graph, app_id, answer, note))
+
+    _app_runner(run)
+
+
+@app.command()
+def done(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    answer: Annotated[str, typer.Argument(help="applied | skipped")],
+    note: Annotated[str, typer.Option(help="Anything worth keeping (where, when).")] = "",
+) -> None:
+    """You applied by hand to a job the project could not fill (or skipped it).
+
+    "applied" is recorded like a confirmed submit: the job is never applied to again."""
+    from jobhunt.apply import driver
+
+    if answer not in ("applied", "skipped"):
+        console.print("[red]Answer applied or skipped.[/]")
+        raise typer.Exit(1)
+
+    async def run(services, graph, http):
+        _print_app_line(await driver.answer_handoff(services, graph, app_id, answer, note))
 
     _app_runner(run)
 

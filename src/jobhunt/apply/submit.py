@@ -37,8 +37,8 @@ from langgraph.types import interrupt
 from pydantic import BaseModel
 
 from jobhunt.answers.facts import load_facts
-from jobhunt.apply.channels import greenhouse
-from jobhunt.apply.form import calling_code, form_plan
+from jobhunt.apply import channels
+from jobhunt.apply.form import form_plan
 from jobhunt.apply.state import ApplicationState
 from jobhunt.core.attempts import HUMAN_ONLY, AttemptBlocked
 from jobhunt.core.browser import snapshot
@@ -163,7 +163,9 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
     root, job = settings.paths.root, state["job"]
     facts = await asyncio.to_thread(load_facts, settings.paths.facts)
     plan = form_plan(state["answers"], resume)
-    url = greenhouse.form_url(job["board_token"], job["ats_job_id"])
+    # LEARN: the same protocol for every channel; only the page code differs
+    # (apply/channels: greenhouse, or the generic portal filler, M6c).
+    ch, url, options = channels.target(state, facts)
     stamp = utc_now().replace(":", "").replace("-", "")[:15]
     folder = settings.paths.artifacts / "submits" / safe_name(state["job_id"]) / stamp
     snaps = settings.paths.artifacts / "snapshots"
@@ -171,11 +173,8 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
     clicked = False
     async with services.browser.page(headless=settings.browser.submit_headless) as page:
         try:
-            fresh = await greenhouse.fill_form(
-                page, url, plan, country=facts.identity.country,
-                calling_code=calling_code(facts.identity.phone, facts.identity.phone_e164),
-                screenshot=folder / "before_click.png",
-            )  # fmt: skip
+            fresh = await ch.fill_form(page, url, plan, screenshot=folder / "before_click.png",
+                                       **options)  # fmt: skip
             if fresh["status"] in ("refused", "error"):
                 raise RuntimeError(fresh.get("reason") or fresh["status"])
             diffs = compare_readback(state["packet"]["form"].get("fields", []), fresh)
@@ -186,7 +185,7 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
                                         detail=f"refused before the click: {why}")  # fmt: skip
                 return _out("changed", f"the form differs from what you approved: {why}",
                             attempt_id=aid)  # fmt: skip
-            button = await greenhouse.submit_button(page)
+            button = await ch.submit_button(page)
         except Exception as exc:  # still BEFORE the click: nothing was sent
             why = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:200]
             await snapshot(page, snaps, state["job_id"], "submit_refused", note=why)
@@ -203,15 +202,13 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
         status, text, code, notes = "submit_unconfirmed", "", None, []
         try:
             await button.click()
-            seen, text = await greenhouse.wait_outcome(
-                page, settings.submit.confirm_timeout_seconds
-            )
+            seen, text = await ch.wait_outcome(page, settings.submit.confirm_timeout_seconds)
             if seen == "otp":
                 code = await _wait_for_code(services, clicked_at, job["company"])
                 if code:
                     await asyncio.to_thread(attempts.record_otp, code, aid)
-                    await greenhouse.enter_code(page, code)
-                    seen, text = await greenhouse.wait_outcome(
+                    await ch.enter_code(page, code)
+                    seen, text = await ch.wait_outcome(
                         page, settings.submit.confirm_timeout_seconds
                     )
                 else:

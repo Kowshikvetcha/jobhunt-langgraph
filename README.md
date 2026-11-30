@@ -82,6 +82,8 @@ uv run jobhunt answer 1                  # answer its open questions (saved to y
 uv run jobhunt approve 1                 # or: reject 1 --note "why"
 uv run jobhunt apply <job id> --live     # a LIVE attempt (M6b); approve it with --submit
 uv run jobhunt attempts                  # live submit attempts; `sent <#> confirmed|not_sent`
+uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
+uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
 uv run jobhunt answers list              # your answer bank; --search "notice period"
 uv run jobhunt answers import file.json  # seed it: {"question": "answer", ...}
 uv run jobhunt history 1                 # its checkpoints (time travel, read-only)

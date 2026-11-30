@@ -152,3 +152,13 @@ stale_started_minutes = 30    # a started attempt older than this never clicked
 # An authorized-user OAuth token file (gmail.readonly is enough), e.g. in
 # data/preferences.toml: token_path = 'C:/Users/you/AppData/Local/some-app/google_token.json'
 token_path = ""
+
+[form_agent]
+# The form agent (M6c, ADR-033). Used only when a form on Lever, Ashby,
+# Workable, SmartRecruiters, Recruitee or Breezy shows no fields, or a required
+# field without a label. It reads the page (read-only tools, no free text) and
+# can never type or submit. false: such forms are handed to you.
+enabled = true
+role = "fast"                 # model role from config/models.toml
+max_model_calls = 8           # then it stops: the form is handed to you
+max_tool_calls = 20

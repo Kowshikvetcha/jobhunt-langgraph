@@ -42,6 +42,10 @@ flowchart LR
 - **submit** (M6b) sends a LIVE application only when you approve it with
   `--submit`: gates first, a refill that must read back what you approved,
   the click recorded **before** it is made, and every unknown handed to you.
+- **read_form** (M6c) reads the form of Lever, Ashby, Workable and other ATS
+  from the page itself, so the answers subgraph gets the real questions; a
+  **form agent** (`create_agent`, read-only tools) helps only where code
+  cannot name a field, and a **hand-off** pause covers the forms you fill yourself.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -178,8 +182,9 @@ processes**, connected only by `state/checkpoints.db` and the `applications` tab
    `_run()`s it: take the lease → `graph.ainvoke(..., durability="sync")` →
    copy the thread's position from `aget_state()` into the row → release.
 3. **The graph** ([apply/nodes.py](../src/jobhunt/apply/nodes.py)):
-   `load_job` → `route_after_load` (qualified → `["tailor", "answers"]`, else
-   `review` pauses) → the join `add_edge(["tailor","answers"], "fill_form")` →
+   `load_job` → `route_after_load` (qualified → `["tailor", "read_form"]`, else
+   `review` pauses) → `read_form` → `answers` (M6c) → the join
+   `add_edge(["tailor","answers"], "fill_form")` →
    `fill_form` (M6a, section 9) → `prepare` builds the packet and its hash → **`approve`** calls
    `interrupt(payload, response_schema=Decision)`: the thread is saved and the
    process exits.
@@ -286,9 +291,10 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
 `fill_form` ([apply/nodes.py](../src/jobhunt/apply/nodes.py)) runs after the
 join and before `prepare`, never inside the approval pause.
 
-1. **When not to fill**: answers abandoned → `skipped`; not Greenhouse →
-   `not_supported` (other ATS from M6c) or a hand-off; no tailored PDF or no
-   board/job id → `blocked`. These are data in the packet, not errors.
+1. **When not to fill**: answers abandoned → `skipped`; channel `handoff` →
+   `handoff` (M6c, you apply); another ATS whose form was not read →
+   the reading's status; no tailored PDF or no board/job id → `blocked`.
+   These are data in the packet, not errors.
 2. **The plan**: `form_plan()` ([apply/form.py](../src/jobhunt/apply/form.py))
    turns answer items with status `ok` into `FieldPlan`s: the résumé field
    gets the tailored PDF, `phone` and `location` get their own kinds, and
@@ -298,7 +304,8 @@ join and before `prepare`, never inside the approval pause.
    `state/browser.lock`, starts a headless Chrome (`launch`) or opens a tab in
    the automation Chrome (`attach`), and closes it after. `BrowserBusy` /
    `BrowserUnavailable` stop the run (`jobhunt continue` retries).
-4. **The fill**: `greenhouse.fill_form()`
+4. **The fill** (on other ATS, the same steps in `portal.fill_form()`, section
+   11; `channels.target()` picks the module): `greenhouse.fill_form()`
    ([apply/channels/greenhouse.py](../src/jobhunt/apply/channels/greenhouse.py))
    opens `form_url(token, job_id)`, refuses a redirect off greenhouse.io, and
    per kind: `fill_text`, `pick` (react-select: open, filter, click the
@@ -350,7 +357,46 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
    confirmed|not_sent` (`driver.answer_sent`) resumes it, and `record`
    writes your answer to the attempt (`attempts.resolve`).
 
-## 11. Cross-cutting pieces
+## 11. Other ATS forms: read from the page, the form agent, the hand-off (M6c)
+
+`read_form` and `handoff` are in [apply/nodes.py](../src/jobhunt/apply/nodes.py);
+the reader and filler in [apply/channels/portal.py](../src/jobhunt/apply/channels/portal.py);
+the agent in [apply/form_agent.py](../src/jobhunt/apply/form_agent.py).
+
+1. **`load_job`** sets `channel`: `greenhouse`, one of `portal.PORTAL_ATS`
+   (lever, ashby, workable, smartrecruiters, recruitee, breezy), or `handoff`.
+2. **`read_form`** runs beside `tailor`. For a portal ATS: `portal.form_url(job)`,
+   `allowed_hosts()` (the posting's site + the ATS's domains), then in one page
+   `portal.read_form()`: `open_form()` (goto, host check, `wait_fields()`),
+   a deterministic reveal when ONE "Apply" button hides the form,
+   `bot_check()` / `password_field()` (→ hand-off), `combobox_options()` for
+   read-only comboboxes, and `ENUMERATE_JS` via `find_form_target()` (the page
+   or a same-site iframe). Status `read`, or `incomplete` when there are no
+   fields or a required field has no name.
+3. **`_read_with_agent`** (only if `incomplete`): `form_agent.read()` builds
+   `create_agent` with `list_fields`, `field_text`, `reveal_form`,
+   `ToolStrategy(FormReading)`, the call limits and `stay_on_site`; runs it
+   with `context=FormAgentContext(page=...)` and `durability="exit"`; then
+   `check_reading()` keeps only labels made of snippets shown for that field.
+   Budget under `[form_agent] role`.
+4. **The reading** goes into state (`reading`: status, url, reveal, allowed
+   hosts, fields without page selectors, `questions_from(fields)`, the agent's
+   report). `handoff`/`refused` set `channel = "handoff"`.
+5. **`answers`** (`collect_questions` in
+   [answers/nodes.py](../src/jobhunt/answers/nodes.py)): a `read` reading's
+   questions (ids = field keys, `from_page`); none for a hand-off.
+6. **`fill_form`** and **`submit`** call `channels.target(state, facts)`: the
+   portal module, the reading's URL, `allowed`, `reveal` and `phone_intl`.
+   `portal.fill_form()` re-opens the form (clicking the same reveal), writes
+   each plan item BY KEY (`write()`: radios, selects, Yes/No buttons, a
+   checkbox, comboboxes chosen from suggestions, files), enumerates again,
+   reads everything back (`read()`, `matches()`), reports required fields
+   outside the plan. Submit uses `find_submit()` / `wait_outcome()`.
+7. **`handoff`** (after `prepare`, when the form is `handoff`) pauses with the
+   tailored résumé; `jobhunt done <#> applied|skipped` (`driver.answer_handoff`)
+   resumes it, and `record` → `_record_handoff()` → `attempts.record_manual()`.
+
+## 12. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -364,9 +410,10 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
 | Live submits | [core/attempts.py](../src/jobhunt/core/attempts.py) | write-ahead attempt rows on a `synchronous=FULL` connection; SQLite refuses a second blocking attempt per job |
 | Gmail | [core/gmail.py](../src/jobhunt/core/gmail.py) | a health gate before submits; security codes anchored after "security code", company-checked |
+| The form agent | [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) | the one agent: read-only tools, structured answer of keys and snippet ids, every claim checked; only where code cannot read a form |
 | The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach; snapshots on failure |
 
-## 12. How it is tested
+## 13. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -387,8 +434,17 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
   ([test_greenhouse_form.py](../tests/test_greenhouse_form.py),
   [test_application_form.py](../tests/test_application_form.py),
   [test_submit_flow.py](../tests/test_submit_flow.py): the fixture's Submit
-  button can confirm, ask for a code, or stay silent). Skipped
+  button can confirm, ask for a code, or stay silent), and other ATS forms
+  from [portal_form.html](../tests/fixtures/portal_form.html) (one of every
+  control, plus the shapes found on real Lever and Workable forms) and
+  [portal_hidden.html](../tests/fixtures/portal_hidden.html) (a form behind
+  a button, with an injection attempt): [test_portal_form.py](../tests/test_portal_form.py),
+  [test_portal_flow.py](../tests/test_portal_flow.py). Skipped
   where Chrome is not installed.
+- **Agents:** `FormReaderModel` (tests/fakes.py) is a fake model that decides
+  from the tool results it gets, so a test does not depend on snippet
+  numbering; `behaviour=` makes it obey an injection, invent fields, call a
+  missing tool or loop ([test_form_agent.py](../tests/test_form_agent.py)).
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
@@ -397,7 +453,7 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 13. Where to change things
+## 14. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -416,10 +472,13 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
 | allow live submits | `[submit] enabled = true` and `[gmail] token_path` in `data/preferences.toml` | `jobhunt doctor` |
 | answer an unconfirmed submit | `jobhunt sent <#> confirmed` or `not_sent` | `jobhunt attempts` |
 | watch the browser fill a form | `[browser] headless = false` in `data/preferences.toml` | `jobhunt apply <job>` |
-| support a new kind of form field | `apply/channels/greenhouse.py` `_fill_one` + `_read_back` | a field in `tests/fixtures/greenhouse_form.html` and a test |
+| support a new kind of form field | Greenhouse: `apply/channels/greenhouse.py` `_fill_one` + `_read_back`; other ATS: `ENUMERATE_JS`, `write()`, `read()` in `apply/channels/portal.py` | a field in the matching `tests/fixtures/*.html` and a test |
+| see what a real form looks like to the reader | `portal.read_form()` on its URL (read-only) | add what you find to `tests/fixtures/portal_form.html` |
+| stop using the form agent | `[form_agent] enabled = false` in `data/preferences.toml` | such forms are handed to you |
+| record a job you applied to yourself | `jobhunt done <#> applied` (a hand-off) | `jobhunt attempts` |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 14. Suggested reading order
+## 15. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -444,6 +503,9 @@ the attempt rows in [core/attempts.py](../src/jobhunt/core/attempts.py).
    [tests/fixtures/greenhouse_form.html](../tests/fixtures/greenhouse_form.html).
 8. [apply/submit.py](../src/jobhunt/apply/submit.py) with
    [core/attempts.py](../src/jobhunt/core/attempts.py).
-9. [core/context.py](../src/jobhunt/core/context.py) and
+9. [apply/channels/portal.py](../src/jobhunt/apply/channels/portal.py), then
+   [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) and
+   [tests/test_form_agent.py](../tests/test_form_agent.py).
+10. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-10. Any test file next to what you just read.
+11. Any test file next to what you just read.

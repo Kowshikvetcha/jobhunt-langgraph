@@ -2,7 +2,7 @@
 
 LEARN: a SUBGRAPH has its own state schema. Added to the application graph as
 a node, it receives the parent's state keys named in its input schema
-(job_id, job, channel) and returns only the keys in its output schema
+(job_id, job, channel, reading) and returns only the keys in its output schema
 (answers). Everything else here — the questions, per-question results, your
 replies — stays inside the subgraph (docs/learn/10-subgraphs.md).
 """
@@ -43,6 +43,7 @@ class AnswersInput(TypedDict):
     job_id: str
     job: dict[str, Any]
     channel: str
+    reading: NotRequired[dict[str, Any]]  # the form as read from the page (M6c)
 
 
 class AnswersOutput(TypedDict):
@@ -53,8 +54,10 @@ class AnswersState(TypedDict):
     job_id: str
     job: dict[str, Any]
     channel: str
+    reading: NotRequired[dict[str, Any]]
     questions: NotRequired[list[Question]]
     question_source: NotRequired[str]
+    from_page: NotRequired[bool]  # question ids are the page's field keys
     resolved: Annotated[list[AnswerItem], operator.add]
     given: NotRequired[dict[str, Any]]
     abandoned: NotRequired[bool]

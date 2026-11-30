@@ -4,8 +4,10 @@
   (`.../jobs/<id>?questions=true`): standard fields, custom screening questions,
   the city field (`location_questions`) and voluntary self-identification
   questions (`compliance` = US EEOC, `demographic_questions`).
-* Other ATS forms are read from the page by the browser in M6; until then they
-  get the standard questions every form asks.
+* Other ATS forms are read from the page itself (M6c: the application graph's
+  read_form node, apply/channels/portal.py); the answers subgraph receives that
+  reading and never calls fetch_questions for them. Without a reading (no
+  browser) they get the standard questions every form asks.
 """
 
 from __future__ import annotations

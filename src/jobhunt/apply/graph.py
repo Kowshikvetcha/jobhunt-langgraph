@@ -3,14 +3,16 @@
 ```mermaid
 flowchart LR
     S((START)) --> load_job
-    load_job -- "qualified" --> tailor & answers
+    load_job -- "qualified" --> tailor & read_form
     load_job -- "anything else" --> review{{"review (pause)"}}
-    review -- "approve" --> tailor & answers
+    review -- "approve" --> tailor & read_form
     review -- "reject" --> record
+    read_form["read_form (other ATS: questions from the page; form agent if needed)"] --> answers
     tailor[["tailor (calls the tailor subgraph)"]] --> fill_form
     answers[["answers (subgraph; may pause for questions)"]] --> fill_form
     fill_form["fill_form (browser: fill + read back, never submit)"] --> prepare
     prepare --> approve{{"approve (pause)"}}
+    prepare -. "no filler: you apply by hand" .-> handoff{{"handoff (pause)"}} --> record
     prepare -. "you gave up at the questions" .-> record
     approve -- "approve" --> submit
     submit -- "confirmed / refused / dry run" --> record
@@ -24,7 +26,7 @@ A checkpointer is REQUIRED (interrupts save the thread), and the answers
 subgraph needs a Store (the bank of your answers). The CLI compiles with
 AsyncSqliteSaver + AsyncSqliteStore (apply/driver.py); Studio supplies its own.
 Chapters: docs/learn/07-checkpoints-threads.md, 08-interrupts.md, 09-store-memory.md,
-10-subgraphs.md
+10-subgraphs.md, 13-side-effects.md, 14-agents.md
 """
 
 from __future__ import annotations
@@ -35,8 +37,10 @@ from jobhunt.answers.graph import build as build_answers
 from jobhunt.apply.nodes import (
     approve,
     fill_form,
+    handoff,
     load_job,
     prepare,
+    read_form,
     record,
     review,
     route_after_approve,
@@ -52,14 +56,16 @@ from jobhunt.core.context import AppContext
 # Stored on every checkpoint (run metadata) and on the applications row. Threads
 # can wait for days; when nodes change between milestones, this says which
 # graph a paused thread was started with. v2: the answers subgraph (M4);
-# v3: the tailor subgraph (M5); v4: fill_form (M6a); v5: live submit (M6b).
-GRAPH_VERSION = "application-v5"
+# v3: the tailor subgraph (M5); v4: fill_form (M6a); v5: live submit (M6b);
+# v6: read_form + the form agent, handoff (M6c).
+GRAPH_VERSION = "application-v6"
 
 
 def build() -> StateGraph:
     builder = StateGraph(ApplicationState, context_schema=AppContext, input_schema=ApplicationInput)
     builder.add_node("load_job", load_job)
     builder.add_node("review", review)
+    builder.add_node("read_form", read_form)
     builder.add_node("tailor", tailor)
     # LEARN: a compiled graph added AS A NODE. It is compiled without a
     # checkpointer: inside a checkpointed parent it is saved in the parent's
@@ -70,16 +76,23 @@ def build() -> StateGraph:
     builder.add_node("approve", approve)
     builder.add_node("submit", submit)
     builder.add_node("check_sent", check_sent)
+    builder.add_node("handoff", handoff)
     builder.add_node("record", record)
 
     builder.add_edge(START, "load_job")
-    builder.add_conditional_edges("load_job", route_after_load, ["tailor", "answers", "review"])
-    builder.add_conditional_edges("review", route_after_review, ["tailor", "answers", "record"])
+    builder.add_conditional_edges("load_job", route_after_load,
+                                  ["tailor", "read_form", "review"])  # fmt: skip
+    builder.add_conditional_edges("review", route_after_review, ["tailor", "read_form", "record"])
+    # The answers need the questions, which (for most ATS) come from the page.
+    builder.add_edge("read_form", "answers")
     # LEARN: a JOIN. With a list of start nodes, "fill_form" waits until BOTH
-    # tailor and answers have finished — answers may wait days for you.
+    # tailor and answers have finished — answers may wait days for you. It does
+    # not matter that answers starts a step later than tailor: the join counts
+    # each source once, whenever it finishes.
     builder.add_edge(["tailor", "answers"], "fill_form")
     builder.add_edge("fill_form", "prepare")
-    builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "record"])
+    builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "handoff", "record"])
+    builder.add_edge("handoff", "record")
     builder.add_conditional_edges("approve", route_after_approve, ["submit", "record"])
     builder.add_conditional_edges("submit", route_after_submit,
                                   ["check_sent", "fill_form", "record"])  # fmt: skip

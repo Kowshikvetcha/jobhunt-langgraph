@@ -199,6 +199,16 @@ class GmailSettings(BaseModel):
     token_path: str = ""
 
 
+class FormAgentSettings(BaseModel):
+    """The form agent (M6c, ADR-033): reads a form whose own labels do not explain it."""
+
+    # false: such a form goes straight to you (apply by hand).
+    enabled: bool = True
+    role: str = "fast"  # model role from config/models.toml
+    max_model_calls: int = Field(8, ge=2)
+    max_tool_calls: int = Field(20, ge=1)
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -284,6 +294,7 @@ class AppSettings(BaseModel):
     browser: BrowserSettings = BrowserSettings()
     submit: SubmitSettings = SubmitSettings()
     gmail: GmailSettings = GmailSettings()
+    form_agent: FormAgentSettings = FormAgentSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

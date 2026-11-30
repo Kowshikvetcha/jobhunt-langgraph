@@ -65,6 +65,15 @@ def bank_namespace(services: Any) -> tuple[str, str]:
 # collect_questions
 # --------------------------------------------------------------------------
 async def collect_questions(state: AnswersState, runtime: Runtime[AppContext]) -> dict:
+    if state.get("channel") == "handoff":
+        # You fill this form yourself: nothing to answer here.
+        return {"questions": [], "question_source": "none: you apply by hand"}
+    reading = state.get("reading") or {}
+    if reading.get("status") == "read":
+        # M6c: the page itself is the list of questions (apply/channels/portal.py)
+        by = " (read by the form agent)" if reading.get("source") == "form agent" else ""
+        return {"questions": reading["questions"], "from_page": True,
+                "question_source": f"the form on the page{by}"}  # fmt: skip
     http = await get_http(runtime)
     questions, where = await fetch_questions(http, state["job"])
     return {"questions": questions, "question_source": where}
@@ -231,7 +240,7 @@ async def save(state: AnswersState, runtime: Runtime[AppContext]) -> dict:
     items = sorted(state.get("resolved", []), key=lambda i: i["order"])
     if state.get("abandoned"):
         return {"answers": {"status": "abandoned", "source": state.get("question_source", ""),
-                            "items": items}}  # fmt: skip
+                            "from_page": bool(state.get("from_page")), "items": items}}  # fmt: skip
     given = state.get("given") or {}
     services = await get_services(runtime)
     out: list[AnswerItem] = []
@@ -252,6 +261,7 @@ async def save(state: AnswersState, runtime: Runtime[AppContext]) -> dict:
         "answers": {
             "status": "complete",
             "source": state.get("question_source", ""),
+            "from_page": bool(state.get("from_page")),
             "counts": counts,
             "items": out,
         }

@@ -295,7 +295,11 @@ def resolve(
 
     # Files and acknowledgements
     if q["kind"] == "file":
-        if q["id"].startswith("resume") or re.search(r"^resume|^cv\b|resume\s*cv", n):
+        # "Resume/CV", "Attach your resume", "Upload CV": the tailored résumé;
+        # a cover letter never is
+        if "cover" not in n and (
+            q["id"].startswith("resume") or re.search(r"\b(resume|cv|curriculum vitae)\b", n)
+        ):
             return Resolved(RESUME, "your résumé (tailored in M5)")
         return None  # cover letter etc.: optional unless required
     if CONSENT_RE.search(n) or (re.search(r"\bconsent\b", n) and re.search(r"privacy|data", n)):

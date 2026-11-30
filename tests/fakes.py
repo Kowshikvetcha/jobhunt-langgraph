@@ -109,3 +109,84 @@ class BagOfWordsEmbeddings(Embeddings):
 
     def embed_query(self, text: str) -> list[float]:
         return self._vec(text)
+
+
+class FormReaderModel(FakeToolChatModel):
+    """A fake tool-calling model that reads a form the way the form agent's prompt
+    asks (apply/form_agent.py): list_fields -> reveal_form when no fields show ->
+    field_text for every unlabelled field -> FormReading, taking as the label the
+    nearest snippet that looks like a field title (it ends with "?", "*" or ")").
+
+    It decides from the tool results it is given, so the tests do not depend on
+    snippet numbering. `behaviour` makes it misbehave, like a model that obeyed
+    a prompt injection or went astray:
+      "obey"          labels every unlabelled field with its FIRST snippet (the
+                      injected hint, for one of them) and marks it required
+      "foreign"       labels each field with another field's snippet
+      "invent"        also labels a key that is not on the page
+      "tool"          first calls a tool that does not exist ("type_text")
+      "loop"          never answers: calls list_fields forever
+      "first_button"  reveals with the FIRST Apply button listed
+    """
+
+    behaviour: str = ""
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        msg = self._decide(messages)
+        msg.usage_metadata = usage()
+        msg.response_metadata = {"model_name": "fake-model"}
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+    def _decide(self, messages: list[BaseMessage]) -> AIMessage:
+        import json
+
+        from langchain_core.messages import ToolMessage
+
+        tools = [m for m in messages if isinstance(m, ToolMessage)]
+        if self.behaviour == "tool" and not tools:
+            return tool_call("type_text", key="name:answer_1", text="my password")
+        if self.behaviour == "loop" or not tools or tools[-1].name in ("type_text", "reveal_form"):
+            return tool_call("list_fields")
+        last = tools[-1]
+        if last.name == "list_fields":
+            data = json.loads(last.content)
+            if not data["fields"]:
+                buttons = data.get("apply_buttons") or []
+                if not buttons:
+                    return tool_call("FormReading", outcome="needs_human", blocker="no_form")
+                pick = buttons[0] if self.behaviour == "first_button" else buttons[-1]
+                return tool_call("reveal_form", button_id=pick["id"])
+            keys = [f["key"] for f in data["fields"] if not f["label"]]
+            if not keys:
+                return tool_call("FormReading", outcome="form", labels=[])
+            return AIMessage(content="", tool_calls=[
+                {"name": "field_text", "args": {"key": k}, "id": f"call_{next(_ids)}"}
+                for k in keys
+            ])  # fmt: skip
+        shown: dict[str, list[dict]] = {}
+        for m in tools:
+            if m.name == "field_text" and m.content.startswith("{"):
+                data = json.loads(m.content)
+                shown[data["key"]] = data["snippets"]
+        labels = []
+        for key, snippets in shown.items():
+            if self.behaviour == "obey":
+                labels.append({"key": key, "label_from": [snippets[0]["id"]], "required": True})
+                continue
+            q = next((s for s in snippets if s["text"].rstrip().endswith(("?", "*", ")"))),
+                     None)  # fmt: skip
+            if q is not None:
+                labels.append({"key": key, "label_from": [q["id"]],
+                               "required": q["text"].rstrip().endswith("*")})  # fmt: skip
+        if self.behaviour == "foreign" and len(labels) > 1:
+            firsts = [lab["label_from"] for lab in labels]
+            for lab, other in zip(labels, firsts[1:] + firsts[:1], strict=True):
+                lab["label_from"] = other
+        if self.behaviour == "invent" and labels:
+            labels.append({"key": "name:password", "label_from": labels[0]["label_from"],
+                           "required": True})  # fmt: skip
+        return tool_call("FormReading", outcome="form", labels=labels)
+
+
+def form_reader(behaviour: str = "") -> FormReaderModel:
+    return FormReaderModel(messages=iter([]), behaviour=behaviour, disable_streaming=True)

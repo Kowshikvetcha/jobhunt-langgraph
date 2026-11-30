@@ -17,7 +17,7 @@ run, tests, a chapter in `docs/learn/`, and decision records in
 | **M5** ✅ | **Tailor** subgraph: an LLM rewrites, code rules + a judge check every claim against your master résumé, failing items revert; PDF via headless Chrome | the five workflow patterns, evaluator-optimizer (cited drafts, rules-first evaluation, bounded loop, fail-closed end), a subgraph called from a node with state mapping, reversible masking | [11](11-workflow-patterns.md) |
 | **M6a** ✅ | Portals: fill a Greenhouse form for real in a **dry run**, read every field back, screenshot; the form as read back goes into the approval | the browser as an injected dependency, side effects in their own node, errors as data vs raised, launch vs CDP attach, a cross-process lock, fail-closed read-back, testing with `page.route` | [12](12-browser-nodes.md) |
 | **M6b** ✅ | Portals: **live submit** after your approval: write-ahead attempts, gates, a refill that must match what you approved, emailed security codes, "did it go through?" | nodes that run twice, at-most-once side effects, write-ahead records, database-enforced invariants, permission in context vs mode in state, a human for the unknown | [13](13-side-effects.md) |
-| M6c | Portals: generic filler + **form agent** | `create_agent`, tools, middleware, prompt injection | 14 |
+| **M6c** ✅ | Portals: **other ATS forms read from the page** (Lever, Ashby, Workable...), the **form agent** for forms code cannot read, and a **hand-off** pause when you apply yourself | `create_agent`, tools with `ToolRuntime`, structured output as a tool (`ToolStrategy`), middleware (call limits, a `wrap_tool_call` guard), prompt injection and capability limits, an agent inside a node (`checkpointer=False`, `durability="exit"`) | [14](14-agents.md) |
 | M7 | Naukri channel | (applies 08, 12, 13) | — |
 | M8 | **Tracker** graph over Gmail | batch classification, streaming | 15 |
 | M9 | Web console + daily scheduled run | serving graphs, resuming threads from another process | 16 |
@@ -43,4 +43,5 @@ This project is deliberately **mostly workflow**: searching, filtering and
 submitting must be predictable and auditable. LLMs appear as *nodes inside* the
 workflow (score a job, rewrite a bullet, judge a summary), and there is exactly
 one real agent: the form agent in M6c, for application forms no deterministic
-filler understands. [ADR-002](../decisions/ADR-002-hybrid-workflow.md) explains why.
+filler understands. [ADR-002](../decisions/ADR-002-hybrid-workflow.md) explains why;
+[ADR-033](../decisions/ADR-033-form-agent-constrained-reader.md) why it only *reads*.

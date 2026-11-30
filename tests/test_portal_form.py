@@ -1,0 +1,211 @@
+"""The generic portal filler (apply/channels/portal.py, ADR-032) in real headless
+Chrome against a local form with one of every control (tests/fixtures/portal_form.html).
+
+What this pins down:
+* the reader finds every control (labels, fieldsets, Yes/No buttons, a shadow
+  root, an iframe) under keys that survive a reload;
+* the filler writes ONLY the plan, by key, and reads every field back;
+  a combobox value is CHOSEN from its suggestions, never left typed;
+* required fields the plan does not cover are reported;
+* the form never leaves the posting's site;
+* the submit button is found (and the confirmation seen) for the M6b protocol.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from jobhunt.apply.channels import portal
+from tests.browser_fakes import FIXTURES, FixtureBrowser
+
+pytestmark = pytest.mark.usefixtures("need_chrome")
+URL = "https://jobs.lever.co/acme/abc-123/apply"
+ALLOWED = portal.allowed_hosts(URL, "lever")
+PLACE = "Example City, Example State, Example Land"
+
+
+def form(extra: str = "", submit_mode: str = "") -> str:
+    html = (FIXTURES / "portal_form.html").read_text(encoding="utf-8")
+    if submit_mode:
+        extra += f"<script>window.SUBMIT_MODE = {submit_mode!r};</script>"
+    return html.replace("<!-- EXTRA -->", extra)
+
+
+def item(key: str, label: str, value, kind: str = "text", required: bool = True,
+         source: str = "") -> dict:  # fmt: skip
+    return {"id": key, "label": label, "kind": kind, "value": value, "required": required,
+            "voluntary": False, "source": source}  # fmt: skip
+
+
+@pytest.fixture
+def resume(tmp_path) -> Path:
+    p = tmp_path / "Jane_Example_Acme.pdf"
+    p.write_bytes(b"%PDF-1.4 the tailored resume")
+    return p
+
+
+@pytest.fixture
+def plan(resume) -> list[dict]:
+    return [
+        item("name:name", "Full name", "Jane Example"),
+        item("name:email", "Email", "jane@example.com"),
+        item("name:phone", "Phone", "98765 43210", required=False, source="facts:identity.phone"),
+        item("name:resume", "Resume/CV", str(resume), kind="file"),
+        item("name:urls[LinkedIn]", "LinkedIn URL", "https://linkedin.com/in/jane", required=False),
+        item("name:sponsorship", "Sponsorship", "No", kind="select"),
+        item("name:source", "How did you hear about us?", "Company website", kind="select",
+             required=False),
+        item("buttons:are you willing to work during us hours", "US hours", "Yes", kind="select",
+             required=False),
+        item("name:location", "Current location", PLACE, required=False,
+             source="facts:identity.location"),
+        item("name:notice", "Notice period", "30 days"),
+        item("name:consent", "Privacy policy", "Yes", kind="select"),
+        item("id:hear", "How did you hear about this role?", "Company website", kind="select",
+             required=False),
+    ]  # fmt: skip
+
+
+# --------------------------------------------------------------------------
+async def test_the_reader_finds_every_control_with_a_stable_key():
+    browser = FixtureBrowser({"jobs.lever.co": form()})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED)
+    fields = {f["key"]: f for f in portal.public_fields(reading["fields"])}
+
+    assert reading["status"] == "read" and reading["frame"] == ""
+    assert {k: (f["kind"], f["required"]) for k, f in fields.items()} == {
+        "name:name": ("text", True), "name:email": ("text", True),
+        "name:phone": ("text", False), "name:resume": ("file", True),
+        "name:urls[LinkedIn]": ("text", False), "name:sponsorship": ("radio", True),
+        "name:source": ("select", False), "name:location": ("combobox", False),
+        "name:consent": ("checkbox", True), "name:comments": ("textarea", False),
+        "name:extra_unlabelled": ("text", False),
+        "buttons:are you willing to work during us hours": ("buttons", False),
+        "name:notice": ("text", True),  # inside an open shadow root
+        "name:cover": ("file", False), "name:cards[q1][field0]": ("text", False),
+        "id:hear": ("combobox", False),
+    }  # fmt: skip
+    assert fields["name:name"]["label"] == "Full name"  # the "*" marker is not the question
+    assert fields["name:email"]["label"] == "Email"  # nor a leading "* "
+    # what the live read of real forms taught (Lever, Workable):
+    assert fields["name:cover"]["label"] == "Cover letter"  # not "... ATTACH COVER LETTER"
+    assert fields["name:cards[q1][field0]"]["label"] == "Anything else we should know?"
+    assert fields["id:hear"]["label"] == "How did you hear about this role?"  # not SVG text
+    assert fields["id:hear"]["options"] == ["Job board", "Company website", "A friend"]
+    assert fields["name:sponsorship"]["label"].startswith("Will you now or in the future")
+    assert fields["name:source"]["options"] == ["LinkedIn", "Company website", "Referral"]
+    qs = {q["id"]: q for q in portal.questions_from(list(fields.values()))}
+    assert "name:extra_unlabelled" not in qs  # optional, no label: left blank
+    assert (qs["name:consent"]["kind"], qs["name:consent"]["options"]) == ("select", ["Yes", "No"])
+    assert qs["name:location"]["kind"] == "text" and qs["name:resume"]["kind"] == "file"
+    assert qs["id:hear"]["kind"] == "select"  # a read-only combobox is a select
+
+
+async def test_the_filler_writes_the_plan_by_key_and_reads_everything_back(plan):
+    browser = FixtureBrowser({"jobs.lever.co": form()})
+    async with browser.page() as page:
+        report = await portal.fill_form(page, URL, plan, allowed=ALLOWED,
+                                        phone_intl="+91 98765 43210")  # fmt: skip
+        untouched = await page.input_value("[name=comments]")
+
+    assert report["status"] == "filled", report["problems"]
+    got = {f["id"]: (f["got"], f["ok"]) for f in report["fields"]}
+    assert all(ok for _, ok in got.values())
+    assert got["name:phone"][0] == "+91 98765 43210"  # a form abroad gets the country code
+    assert got["name:location"][0] == PLACE  # the suggestion that IS the place, not "...Heights"
+    assert got["name:resume"][0] == "Jane_Example_Acme.pdf"
+    assert got["buttons:are you willing to work during us hours"][0] == "Yes"
+    assert got["id:hear"][0] == "Company website"  # chosen from the list, never typed
+    assert untouched == ""  # not in the plan: never typed into
+
+
+async def test_a_typed_city_that_is_not_one_of_the_suggestions_is_not_kept(plan):
+    plan = [i if i["id"] != "name:location" else {**i, "value": "Nowhere Town"} for i in plan]
+    browser = FixtureBrowser({"jobs.lever.co": form()})
+    async with browser.page() as page:
+        report = await portal.fill_form(page, URL, plan, allowed=ALLOWED)
+    loc = next(f for f in report["fields"] if f["id"] == "name:location")
+    assert not loc["ok"] and loc["got"] == ""
+    assert report["status"] == "problems"
+
+
+async def test_required_fields_outside_the_plan_and_vanished_fields_are_problems(plan):
+    plan = [i for i in plan if i["id"] != "name:notice"] + [item("name:gone", "Old question", "x")]
+    browser = FixtureBrowser({"jobs.lever.co": form()})
+    async with browser.page() as page:
+        report = await portal.fill_form(page, URL, plan, allowed=ALLOWED)
+    assert report["status"] == "problems"
+    assert "Notice period: required, but not in the approved answers" in report["problems"]
+    assert "Old question: no longer on the form" in report["problems"]
+
+
+async def test_a_form_inside_an_iframe_is_found_and_filled(plan):
+    outer = '<html><body><h1>Careers</h1><iframe src="https://jobs.lever.co/embed/form" ' \
+            'width="900" height="2000"></iframe></body></html>'  # fmt: skip
+    browser = FixtureBrowser({"jobs.lever.co/embed": form(), "jobs.lever.co": outer})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED)
+        report = await portal.fill_form(page, URL, plan, allowed=ALLOWED)
+    assert reading["status"] == "read" and reading["frame"].endswith("/embed/form")
+    assert report["status"] == "filled", report["problems"]
+
+
+async def test_the_form_never_leaves_the_postings_site(plan):
+    browser = FixtureBrowser({"jobs.lever.co": form()})
+    async with browser.page() as page:
+        report = await portal.fill_form(page, "https://evil.example.com/apply", plan,
+                                        allowed=ALLOWED)  # fmt: skip
+    assert report["status"] == "refused" and "off the posting's site" in report["reason"]
+
+    # a script that redirects a moment after the page loaded
+    late = '<script>setTimeout(() => location.href = "https://evil.example.com/x", 300);</script>'
+    browser = FixtureBrowser({"jobs.lever.co": late, "evil.example.com": form()})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED, timeout_ms=2000)
+    assert reading["status"] == "refused" and "example.com" in reading["reason"]
+    assert not reading["fields"]  # nothing was read from the other site
+
+    # a third party's iframe is never taken for the form
+    outer = '<html><body><iframe src="https://evil.example.com/f"></iframe></body></html>'
+    browser = FixtureBrowser({"jobs.lever.co": outer, "evil.example.com": form()})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED, timeout_ms=2000)
+    assert reading["status"] == "incomplete" and not reading["fields"]
+
+
+async def test_submit_button_and_confirmation_for_the_live_protocol(plan):
+    browser = FixtureBrowser({"jobs.lever.co": form(submit_mode="confirm")})
+    async with browser.page() as page:
+        report = await portal.fill_form(page, URL, plan, allowed=ALLOWED)
+        assert report["status"] == "filled"
+        button = await portal.submit_button(page)
+        assert (await button.inner_text()).strip() == "Submit application"
+        assert await portal.wait_outcome(page, 0.5) == ("none", await page.inner_text("body"))
+        await button.click()
+        seen, text = await portal.wait_outcome(page, 3)
+    assert seen == "confirmed" and "Thank you for applying" in text
+    assert browser.submits == [1]
+
+
+async def test_a_bot_check_instead_of_a_form_is_handed_to_you():
+    wall = '<html><body><iframe src="https://geo.captcha-delivery.com/captcha/?x=1">'\
+           '</iframe></body></html>'  # fmt: skip
+    browser = FixtureBrowser({"jobs.lever.co": wall, "captcha-delivery.com": "<p>prove it</p>"})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED, timeout_ms=1000)
+    assert reading["status"] == "handoff" and "captcha" in reading["reason"]
+
+
+def test_hosts_and_form_urls():
+    assert portal.site_of("https://careers.acme.co.uk/jobs/1") == "acme.co.uk"
+    assert portal.allowed_hosts("https://jobs.lever.co/acme/1", "lever") == ("lever.co",)
+    assert portal.host_allowed("https://jobs.lever.co/x", ("lever.co",))
+    assert not portal.host_allowed("https://lever.co.evil.com/x", ("lever.co",))
+    assert portal.form_url({"ats": "ashby", "board_token": "acme", "ats_job_id": "u-1"}) == (
+        "https://jobs.ashbyhq.com/acme/u-1/application"
+    )
+    assert portal.needs_handoff("https://acme.wd5.myworkdayjobs.com/en-US/careers/job/1")
+    assert portal.clean_label("Full name ✱") == "Full name"

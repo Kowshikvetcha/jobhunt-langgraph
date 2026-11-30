@@ -65,8 +65,14 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **xray** | `get_graph(xray=1)`: draw a graph with its subgraphs' own nodes inside them. (M4) |
 | **Batched interrupt** (this repo) | Collect every open question first (fan-in), then pause once with all of them, instead of pausing in each parallel task. (M4) |
 | **Facts file** (this repo) | `data/facts.toml`: confirmed answers about you (identity, work, authorization, salary, self-identification, skill years) that rules answer from; never sent to an LLM. (M4) |
-| **Tool** | A function a model may choose to call (`@tool`). (M6c) |
-| **Agent / `create_agent`** | An LLM in a loop that calls tools until it decides it is done. (M6c) |
-| **Middleware** | Hooks around an agent's model/tool calls (limits, human approval, summarization). (M6c) |
+| **Tool** | A function a model may choose to call (`@tool`): its name, docstring and arguments are what the model sees. (M6c) |
+| **Agent / `create_agent`** | An LLM in a loop that calls tools until it decides it is done. `create_agent` builds that loop as a LangGraph graph (model node ↔ tools node). (M6c) |
+| **`ToolRuntime`** | A parameter LangChain injects into a tool (the model never fills it): the run's `context`, `state`, `store`, `config`, `tool_call_id`. Our tools reach the live page through it. (M6c) |
+| **`ToolStrategy`** | Structured output for an agent as one more tool: calling it ends the loop with `structured_response`. (`ProviderStrategy` uses the provider's JSON mode instead.) (M6c) |
+| **Middleware** | Hooks around an agent's model/tool calls: call limits, a guard (`wrap_tool_call`), human approval, summarization. (M6c) |
+| **Prompt injection** | Text the model reads (a web page, an email) that tries to give it instructions. Defended here by capability (no harmful tool), no free text in the output, and checking every claim. (M6c) |
+| **Field key** (this repo) | How a form field is found again after a reload: `name:<name>`, else `id:<stable id>`, else `label:<text>`. The question's id on non-Greenhouse forms. (M6c) |
+| **Accessible name** | The name a browser gives a control for assistive technology, in a fixed order: `aria-labelledby`, `aria-label`, `<label>`, ... The reader follows it. (M6c) |
+| **Hand-off** (this repo) | A pause for a form nothing here should fill: you apply yourself and answer `jobhunt done <#> applied|skipped`. (M6c) |
 | **Idempotency** | Running a step twice has the same effect as once. Required for anything with side effects, because retries and resumes re-run whole nodes. (M1 job upserts; M6b submits) |
 | **ADR** | Architecture Decision Record: a short document recording one decision, its alternatives and trade-offs (`docs/decisions/`). |

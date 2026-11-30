@@ -37,3 +37,9 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [029](ADR-029-greenhouse-dry-run-fill.md) | **Greenhouse dry-run fill**: approved answers only, everything read back (fail closed), unplanned required fields reported, the form as read back in the packet | M6a |
 | [030](ADR-030-live-submit-protocol.md) | **Live submit at most once**: write-ahead attempts, a partial unique index, gates before the claim, a refill that must match, unknowns resolved by you | M6b |
 | [031](ADR-031-gmail-security-codes.md) | **Gmail security codes**: a configured token, anchored extraction, company check, errors propagate | M6b |
+| [032](ADR-032-portal-forms-read-from-the-page.md) | **Other ATS forms read from the page** by code: field keys, labels in the accessible-name order and the field's own block, same-site only | M6c |
+| [033](ADR-033-form-agent-constrained-reader.md) | **The form agent reads, never fills**: read-only tools, snippet ids instead of text, every claim checked, call limits | M6c |
+| [034](ADR-034-handoff-to-you.md) | **Hand-off to you** for forms nothing here should fill; your "applied" recorded as a confirmed attempt | M6c |
+| [032](ADR-032-portal-forms-read-from-the-page.md) | **Other ATS forms read from the page** by code: field keys, labels in the accessible-name order and the field's own block, same-site only | M6c |
+| [033](ADR-033-form-agent-constrained-reader.md) | **The form agent reads, never fills**: read-only tools, snippet ids instead of text, every claim checked, call limits | M6c |
+| [034](ADR-034-handoff-to-you.md) | **Hand-off to you** for forms nothing here should fill; your "applied" recorded as a confirmed attempt | M6c |

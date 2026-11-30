@@ -27,7 +27,7 @@ def seed(services, job_id: str = JOB, verdict: str = "qualified") -> None:
     services.jobs.upsert_postings(
         [{"id": job_id, "source": "greenhouse", "external_id": job_id[-1], "title": "Data Engineer",
           "company": "Acme", "location": "Remote", "url": "https://boards.greenhouse.io/acme/jobs/1",
-          "jd": "Python and Spark.", "ats": None, "board_token": None,
+          "jd": "Python and Spark.", "ats": "greenhouse", "board_token": None,
           "ats_job_id": None}],
         "d1",
     )  # fmt: skip
@@ -84,7 +84,8 @@ async def test_qualified_job_pauses_for_approval_then_finishes(services):
         "looks good",
     )
     assert state["outcome"] == {"status": "approved_dry_run", "submitted": False}
-    assert len(state["events"]) == 7  # load, tailor, form, prepare, approval, submit, record
+    # load, read_form, tailor, form, prepare, approval, submit, record
+    assert len(state["events"]) == 8
     assert state["answers"]["counts"] == {"ok": 6}  # every standard question from facts
 
     async with open_graph(services) as graph:  # a finished thread is never re-run

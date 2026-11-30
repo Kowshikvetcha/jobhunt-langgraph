@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired
 from urllib.parse import urlparse
 
 from typing_extensions import TypedDict
@@ -51,6 +51,7 @@ class FieldPlan(TypedDict):
     value: Any  # str, list[str] (multiselect) or a file path
     required: bool
     voluntary: bool  # self-identification the form does not require: failure = warning
+    source: NotRequired[str]  # where the answer came from ("facts:identity.phone", ...)
 
 
 class FieldResult(TypedDict):
@@ -515,6 +516,7 @@ async def fill_form(
     calling_code: str = "",
     screenshot: Path | None = None,
     form_timeout_ms: int = 20_000,
+    **_: Any,  # the generic portal's options (allowed hosts, reveal): not used here
 ) -> dict[str, Any]:
     """Open the form, fill it from `plan`, read everything back. Never submits."""
     await page.goto(url, wait_until="load")

@@ -31,6 +31,13 @@ class Decision(BaseModel):
     packet_hash: str = Field(default="", description="hash shown with the packet you approved")
 
 
+class HandoffAnswer(BaseModel):
+    """Your answer when you apply by hand (M6c): did you send it, or skip the job?"""
+
+    done: Literal["applied", "skipped"]
+    note: str = ""
+
+
 class ApplicationInput(TypedDict, total=False):
     job_id: str
     mode: Literal["dry_run", "live"]
@@ -44,6 +51,7 @@ class ApplicationState(TypedDict):
     job: NotRequired[dict[str, Any]]  # title, company, location, url, ats ids
     triage: NotRequired[dict[str, Any]]  # verdict, reason, fit score, top gaps
     channel: NotRequired[str]  # the ATS that hosts the form, or "handoff"
+    reading: NotRequired[dict[str, Any]]  # the form as read from the page (M6c)
     review: NotRequired[dict[str, Any]]  # your decision on a job triage could not settle
     tailored: NotRequired[dict[str, Any]]  # résumé for this job (M5)
     answers: NotRequired[dict[str, Any]]  # screening answers (M4)
@@ -53,5 +61,6 @@ class ApplicationState(TypedDict):
     approval: NotRequired[dict[str, Any]]
     outcome: NotRequired[dict[str, Any] | None]  # None again when you decide afresh
     sent: NotRequired[dict[str, Any]]  # your answer to "did it go through?" (M6b)
+    handoff: NotRequired[dict[str, Any]]  # you applied by hand, or skipped (M6c)
     # An audit trail: every node appends one line; the reducer concatenates.
     events: Annotated[list[str], operator.add]

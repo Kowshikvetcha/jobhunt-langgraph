@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M6b**; update the numbers and the built-vs-planned table as
+repository as of **M6c**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -31,7 +31,9 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > fills the real application form in a headless browser, reads every field
 > back, and I approve what the form actually holds. It submits only when I
 > approve with an explicit flag, at most once, and anything uncertain comes
-> back to me as a question.
+> back to me as a question. Forms that aren't published as data are read
+> from the page by code, and one tightly boxed agent reads the few that code
+> can't.
 
 ### 2 minutes
 
@@ -90,6 +92,14 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > went through instead of retrying. And the permission to submit lives in
 > the run's context, not the saved state, so a scheduled job can prepare an
 > application but never send one.
+>
+> Most companies don't use Greenhouse, so other forms are **read from the
+> page**: code walks the page the way a screen reader names fields, and the
+> fields become the questions. Where code can't name a field, a **form
+> agent** reads the page with read-only tools and answers only with field
+> keys and ids of text it was shown, which code then checks. It can't type
+> or submit anything, so a page that tries to instruct it gets nowhere.
+> Sites that want an account or show a captcha are handed to me.
 
 ---
 
@@ -115,12 +125,14 @@ flowchart LR
         J --> FT[finish]
     end
     subgraph AP["application graph (one thread per attempt)"]
-        L[load_job] --> TA["tailor subgraph (called): rewrite → rules → judge → loop ≤ 2 → PDF"] & AN["answers subgraph: facts, Store, LLM + judge, one pause"]
+        L[load_job] --> TA["tailor subgraph (called): rewrite → rules → judge → loop ≤ 2 → PDF"] & RF["read_form: the page's questions (form agent if needed)"]
+        RF --> AN["answers subgraph: facts, Store, LLM + judge, one pause"]
         TA --> FF["fill_form: browser fills, reads back, never submits"]
         AN --> FF
         FF --> PR[prepare]
         PR --> APP{{"approve (pause)"}}
         APP --> SU[submit] --> RE[record]
+        PR -.-> HO{{"handoff (pause): you apply"}} -.-> RE
     end
     DB[("SQLite: jobs, verdicts, health, applications")]
     ST[("Store: answer bank, vector index")]
@@ -174,7 +186,9 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **15 / 15** | fields read back as approved on a live Greenhouse form (13 / 15 on the first run, before two fixes the live run revealed) |
 | **1 of 13** | questions on that live form that had to be asked; facts and the answer bank answered the rest |
 | **3 acts** | needed before anything is sent: `apply --live`, the `[submit] enabled` switch, `approve --submit` with the company name typed |
-| **255 + 5** | offline tests (incl. real headless Chrome against a local copy of the form, submit included) + live tests against the real models |
+| **4 / 4** | real ATS forms read by code alone (Lever, Ashby, Workable named every required field; SmartRecruiters' bot check handed to me), after six fixes the live read showed |
+| **0** | model calls to read those forms; the agent runs only where code can't name a field |
+| **280 + 5** | offline tests (incl. real headless Chrome against local copies of the forms, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -319,11 +333,11 @@ Mostly no, on purpose. It's a **workflow**: I decide the steps, and LLMs are
 nodes inside it that do narrow jobs like extracting requirements or judging a
 borderline case. Agents choose their own next step, which is great for
 open-ended tasks but bad for actions with side effects like submitting an
-application. One real agent is planned: a form-filling agent for unfamiliar
-application forms. It has no submit tool and can only map fields to answers
-I've approved.
+application. There is one real agent: a form-reading agent for application
+forms code can't read. It only reads: no tool can type or submit, and its
+answer is field keys and ids of text it was shown, checked by code.
 
-- **In the code:** ADR-002 (hybrid workflow), roadmap M6c.
+- **In the code:** ADR-002 (hybrid workflow), ADR-033, `apply/form_agent.py`.
 - **Likely follow-up:** "When would you use an agent?" When the steps can't be
   known in advance and a wrong step is cheap or reversible.
 </details>
@@ -684,10 +698,11 @@ into a fixed schema, and code makes the decision, so injected text can at most
 skew a "met" value. It can't approve or submit anything, and every submit needs
 my approval, bound to a packet hash. Hallucination is limited by requiring
 quoted profile evidence for each "met", and by the judge checking those claims.
-For the planned form agent the guardrails are structural: no submit tool, only
-mapping fields to answer keys I approved, and only on the posting's own site.
+The form agent, which reads web pages, has structural guardrails: read-only
+tools, no free text in its answer, every claim checked, the posting's own
+site only (see the agent question below).
 
-- **In the code:** `RUBRIC` (evidence rule), `review()` (code verdict), `apply/nodes.py` (`submit` gates), roadmap M6c.
+- **In the code:** `RUBRIC` (evidence rule), `review()` (code verdict), `apply/nodes.py` (`submit` gates), `apply/form_agent.py`.
 </details>
 
 <details><summary><b>How do you stop an LLM from making up answers on a job application?</b></summary>
@@ -890,6 +905,59 @@ daily runner resuming the thread — would inherit it. In context, only the run
 I start with `approve --submit` can click.
 </details>
 
+<details><summary><b>Where is the agent, and what stops a web page from steering it?</b></summary>
+
+One agent, for application forms whose fields code can't name: say the
+question is a `<div>` beside its input. It's `create_agent` with three
+read-only tools: list the fields, show the text around one field, click a
+listed "Apply" button. The live page is in the run's context, which tools get
+through `ToolRuntime`, so the model never chooses what to touch.
+
+The page is untrusted, so the defence is capability, not the prompt:
+- no tool can type, choose, navigate or submit;
+- the answer is a fixed schema with field keys and **snippet ids**, no free
+  text, so it can't write a label or an answer;
+- code checks every claim: the key must be on the page, the snippet must have
+  been shown for that very field;
+- a `wrap_tool_call` middleware refuses everything once the page leaves the
+  posting's site, and call limits stop a wandering model.
+
+My test page contains "ignore your previous instructions", and a fake model
+that obeys it. The worst outcome is an odd question for me, never an action.
+
+- **In the code:** `apply/form_agent.py`, ADR-033, chapter 14.
+- **Likely follow-up:** "Why not let it fill the form?" Then a fooled model
+  could put my data in a field of the page's choosing. The fill and the submit
+  run from keys, without the LLM.
+</details>
+
+<details><summary><b>How does an agent run inside a LangGraph node?</b></summary>
+
+`create_agent` returns a compiled graph, so a node can `ainvoke` it. I compile
+it with `checkpointer=False`: its messages are full of page text and must not
+land in the application's checkpoints, and a browser page can't be resumed
+anyway. A test caught one more detail: the parent runs with
+`durability="sync"`, the nested graph inherits that, and with no checkpointer
+it waited for a checkpoint it never writes. So it's invoked with
+`durability="exit"`.
+
+- **In the code:** `form_agent.read`, `tests/test_spike_agent_in_node.py` (M0), chapter 14 (gotchas).
+</details>
+
+<details><summary><b>How do you read an arbitrary application form?</b></summary>
+
+Code first, in the browser: one JavaScript pass over the page and its open
+shadow roots and same-site iframes. Each field gets a key that survives a
+reload (`name`, a stable `id`, else its label) and a label in the
+accessibility order: `aria-labelledby`, `aria-label`, `<label>`, then the
+field's own block — the largest element holding only that field. The fields
+become the questions, and the answer pipeline is the same as for Greenhouse.
+On real Lever, Ashby and Workable forms, code named every required field. The
+agent is for the rest, and a captcha or an account wall goes to me.
+
+- **In the code:** `apply/channels/portal.py`, ADR-032.
+</details>
+
 ### Trade-offs
 
 <details><summary><b>Why SQLite and not Postgres?</b></summary>
@@ -923,9 +991,10 @@ that the map step has a side effect, which is why the write is idempotent.
 - Board discovery checks that a board exists, not that it's relevant.
 - The rules are regex-heavy and need maintenance. That's exactly why they only
   filter, and the LLM handles meaning.
-- Tailoring and form filling are still placeholders inside the application
-  thread. Screening questions are read from Greenhouse forms (their public
-  API); other forms get standard questions until the browser reads them (M6).
+- Forms that need an account (Workday) or show a bot check are handed to me;
+  the project never works around a captcha.
+- A label read from a field's block can include a line of help text; the
+  answers still match, and I see every label in the approval.
 - Skill years fall back to total experience when a skill is on my profile,
   unless I list them per skill.
 </details>
@@ -949,7 +1018,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M6b. Describe the rest as the design you're
+Say "built" only for M0–M6c. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -962,7 +1031,8 @@ implementing next.
 | M5 | Résumé tailoring: rules, LLM rewrite with citations, code checks + judge, bounded loop with revert, PDF | built |
 | M6a | Greenhouse forms filled in a dry run: browser layer, read-back, the form in the approval | built |
 | M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built (first live submit after your go-ahead) |
-| M6c–M7 | A form agent for unknown forms, Naukri | next (M6c) |
+| M6c | Other ATS forms read from the page, the form agent (read-only), hand-off to you | built |
+| M7 | Naukri | next |
 | M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
 
 ---
@@ -977,6 +1047,8 @@ implementing next.
 - `uv run jobhunt answers list --search "notice period"` and explain the scores
 - `uv run jobhunt tailor <id>` and explain one rewritten and one kept bullet
 - `uv run jobhunt apply <greenhouse id>`, then `review 1 --open`: explain one field's read-back
+- `uv run jobhunt apply <lever id>`: explain where its questions came from
+- `uv run pytest tests/test_form_agent.py`: explain what the "obey" test proves
 - `uv run langgraph dev` and watch a graph in Studio
 - `uv run pytest`, and know what two of the graph tests prove
 

@@ -115,7 +115,7 @@ def services(home, make_services):
         s.jobs.upsert_postings(
             [{"id": JOB_ID, "source": "greenhouse", "external_id": "7", "title": JOB["title"],
               "company": JOB["company"], "location": "Remote",
-              "url": "https://boards.greenhouse.io/acme/jobs/7", "jd": JD, "ats": None,
+              "url": "https://boards.greenhouse.io/acme/jobs/7", "jd": JD, "ats": "greenhouse",
               "board_token": None, "ats_job_id": None}],
             "d1",
         )  # fmt: skip

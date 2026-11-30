@@ -23,14 +23,19 @@ KINDS = {"text", "textarea", "select", "multiselect"}
 
 def form_plan(answers: dict[str, Any], resume_file: Path | None) -> list[FieldPlan]:
     plan: list[FieldPlan] = []
+    resume_used = False
     for item in answers.get("items", []):
         if item["status"] != "ok":
             continue
         value, kind = item["answer"], item["kind"]
         if kind == "file":
-            if value != RESUME or resume_file is None or item["id"] != "resume":
+            # Only ONE upload, the tailored résumé: on Greenhouse the field named
+            # "resume", on other forms the first file field answered with it.
+            if value != RESUME or resume_file is None or resume_used:
                 continue  # cover letters and other uploads: not filled (yet)
-            value = str(resume_file)
+            if item["id"] != "resume" and not answers.get("from_page"):
+                continue
+            value, resume_used = str(resume_file), True
         elif item["id"] == "phone":
             kind = "phone"
         elif kind == "location" or item["id"] == "location":
@@ -41,6 +46,7 @@ def form_plan(answers: dict[str, Any], resume_file: Path | None) -> list[FieldPl
             id=item["id"], label=item["label"], kind=kind, value=value,
             required=bool(item["required"]),
             voluntary=item.get("section") == "eeo" and not item["required"],
+            source=item.get("source", ""),
         ))  # fmt: skip
     return plan
 
@@ -57,7 +63,8 @@ def calling_code(phone: str, phone_e164: str) -> str:
 def packet_form(form: dict[str, Any]) -> dict[str, Any]:
     """What the approval shows of the filled form (and what its hash covers):
     every field with what was wanted and what the page held when read back."""
-    out = {k: form.get(k) for k in ("status", "reason", "url", "screenshot") if form.get(k)}
+    keys = ("status", "reason", "url", "read_by", "screenshot")
+    out = {k: form.get(k) for k in keys if form.get(k)}
     if "fields" in form:
         out["fields"] = [
             {"label": f["label"], "wanted": f["wanted"], "got": f["got"], "ok": f["ok"]}

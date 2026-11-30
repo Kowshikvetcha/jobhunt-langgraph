@@ -212,6 +212,9 @@ async def decide(
     if payload.get("kind") == "check_sent":
         raise NotWaiting(f"application #{app_id} asks whether it went through: "
                          f"use `jobhunt sent {app_id} confirmed|not_sent`")  # fmt: skip
+    if payload.get("kind") == "handoff":
+        raise NotWaiting(f"application #{app_id} waits for you to apply by hand: "
+                         f"use `jobhunt done {app_id} applied|skipped`")  # fmt: skip
     # LEARN: Command(resume=value) answers the pending interrupt(); the paused
     # node runs again from its start and interrupt() returns `value`.
     return await _run(services, graph, app, Command(resume=value), http,
@@ -229,6 +232,19 @@ async def answer_sent(
     if payload.get("kind") != "check_sent":
         raise NotWaiting(f"application #{app_id} is waiting for your {payload.get('kind')}")
     return await _run(services, graph, app, Command(resume={"sent": sent, "note": note}))
+
+
+async def answer_handoff(
+    services: Any, graph: Any, app_id: int, done: str, note: str = ""
+) -> dict[str, Any]:
+    """You applied by hand ("applied") or chose not to ("skipped") (M6c)."""
+    app = await asyncio.to_thread(services.applications.get, app_id)
+    if app["stage"] in TERMINAL_STAGES:
+        raise Finished(f"application #{app_id} has ended ({app['outcome']})")
+    payload = await waiting_payload(graph, app)
+    if payload.get("kind") != "handoff":
+        raise NotWaiting(f"application #{app_id} is waiting for your {payload.get('kind')}")
+    return await _run(services, graph, app, Command(resume={"done": done, "note": note}))
 
 
 async def answer_questions(

@@ -94,6 +94,33 @@ class AttemptStore:
             raise AttemptBlocked(blocker or {"id": "?", "job_id": job_id, "status": "blocking"})
         return self.get(existing)
 
+    def record_manual(self, application_id: int, job_id: str, packet_hash: str,
+                      resume_sha: str = "", note: str = "") -> dict[str, Any]:  # fmt: skip
+        """You applied by hand (M6c handoff): a 'confirmed' attempt, so the job
+        is never applied to again. Safe to repeat: the application's own
+        record is returned; another blocking attempt raises AttemptBlocked."""
+        mine = self.latest_for_application(application_id)
+        if mine and mine["status"] == "confirmed":
+            return mine
+        now = utc_now()
+        detail = "applied by hand" + (f": {note}" if note else "")
+        with self._lock, self._conn:
+            try:
+                cur = self._conn.execute(
+                    "INSERT INTO attempts (application_id, job_id, status, packet_hash, "
+                    "resume_sha, started_at, clicked_at, finished_at, detail) "
+                    "VALUES (?, ?, 'confirmed', ?, ?, ?, ?, ?, ?)",
+                    (application_id, job_id, packet_hash, resume_sha, now, now, now, detail),
+                )
+            except sqlite3.IntegrityError:
+                new_id = None
+            else:
+                new_id = cur.lastrowid
+        if new_id is None:
+            blocker = self.blocking_for_job(job_id)
+            raise AttemptBlocked(blocker or {"id": "?", "job_id": job_id, "status": "blocking"})
+        return self.get(new_id)
+
     def mark_clicked(self, attempt_id: int) -> None:
         with self._lock, self._conn:
             self._conn.execute(

@@ -10,11 +10,13 @@ graph TD;
 	__start__([<p>__start__</p>]):::first
 	load_job(load_job)
 	review(review)
+	read_form(read_form)
 	fill_form(fill_form)
 	prepare(prepare)
 	approve(approve)
 	submit(submit)
 	check_sent(check_sent)
+	handoff(handoff)
 	record(record)
 	__end__([<p>__end__</p>]):::last
 	__start__ --> load_job;
@@ -23,12 +25,15 @@ graph TD;
 	approve -.-> submit;
 	check_sent --> record;
 	fill_form --> prepare;
-	load_job -.-> answers__collect_questions;
+	handoff --> record;
+	load_job -.-> read_form;
 	load_job -.-> review;
 	load_job -.-> tailor__load_master;
 	prepare -.-> approve;
+	prepare -.-> handoff;
 	prepare -.-> record;
-	review -.-> answers__collect_questions;
+	read_form --> answers__collect_questions;
+	review -.-> read_form;
 	review -.-> record;
 	review -.-> tailor__load_master;
 	submit -.-> check_sent;

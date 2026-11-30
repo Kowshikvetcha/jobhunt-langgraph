@@ -33,3 +33,5 @@ used. Template: [ADR-000](ADR-000-template.md).
 | [025](ADR-025-pdf-and-artifacts.md) | **PDFs from a separate headless Chrome** (Playwright); content-addressed artifacts; the file's hash in the approval | M5 |
 | [026](ADR-026-subgraph-called-from-node.md) | **Tailor subgraph called from a node** with explicit state mapping | M5 |
 | [027](ADR-027-reversible-masking.md) | **Reversible masking** (numbered placeholders) for text an LLM rewrites; résumé header never sent | M5 |
+| [028](ADR-028-browser-layer.md) | **Form browser** as an injected provider: launch by default, CDP attach for logged-in sites, one cross-process lock, failure snapshots | M6a |
+| [029](ADR-029-greenhouse-dry-run-fill.md) | **Greenhouse dry-run fill**: approved answers only, everything read back (fail closed), unplanned required fields reported, the form as read back in the packet | M6a |

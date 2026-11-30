@@ -47,6 +47,7 @@ class ApplicationState(TypedDict):
     review: NotRequired[dict[str, Any]]  # your decision on a job triage could not settle
     tailored: NotRequired[dict[str, Any]]  # résumé for this job (M5)
     answers: NotRequired[dict[str, Any]]  # screening answers (M4)
+    form: NotRequired[dict[str, Any]]  # the form as filled and read back (M6a)
     packet: NotRequired[dict[str, Any]]  # everything the approval shows
     packet_hash: NotRequired[str]
     approval: NotRequired[dict[str, Any]]

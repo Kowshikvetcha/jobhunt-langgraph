@@ -204,15 +204,25 @@ def doctor() -> None:
         f"{'on (anonymized), project ' + s.tracing.project if s.tracing_enabled else 'off'}",
     )
 
-    # --- automation Chrome (used from M6) ---
+    # --- the form browser (M6a): launch = own headless Chrome; attach = CDP ---
+    bcfg = services.settings.browser
+    table.add_row(
+        "form browser",
+        _status(True),
+        f"{bcfg.mode}" + (f" ({bcfg.channel or 'playwright chromium'}, "
+                          f"{'headless' if bcfg.headless else 'visible'})"
+                          if bcfg.mode == "launch" else f" ({bcfg.cdp_url})"),
+    )  # fmt: skip
     with socket.socket() as sock:
         sock.settimeout(0.3)
         cdp_up = sock.connect_ex(("127.0.0.1", 9222)) == 0
     table.add_row(
         "chrome cdp :9222",
-        _status(cdp_up or None),
-        "reachable" if cdp_up else "not running (needed from M6)",
-    )
+        _status(cdp_up or (False if bcfg.mode == "attach" else None)),
+        "reachable" if cdp_up else (
+            "not running: start the automation Chrome" if bcfg.mode == "attach"
+            else "not running (needed for attach mode: Naukri, M7)"),
+    )  # fmt: skip
 
     console.print(table)
 
@@ -706,6 +716,35 @@ def _print_resume(r: dict) -> None:
                   f"full diff: {r['diff']}[/]", highlight=False)  # fmt: skip
 
 
+FORM_STYLE = {"filled": "green", "problems": "red", "error": "red", "refused": "red",
+              "blocked": "yellow", "unavailable": "yellow", "not_supported": "dim",
+              "skipped": "dim", "not_filled": "dim"}  # fmt: skip
+
+
+def _print_form(f: dict) -> None:
+    """The form part of an approval: every field as the page held it when read back."""
+    style = FORM_STYLE.get(f.get("status", ""), "white")
+    reason = f" — {f['reason']}" if f.get("reason") else ""
+    console.print(f"\n[bold]form[/] [{style}]{f.get('status')}[/]{reason}", highlight=False)
+    if not f.get("fields"):
+        return
+    ok = sum(1 for x in f["fields"] if x["ok"])
+    console.print(f"  {ok}/{len(f['fields'])} fields read back as approved · dry run: "
+                  "nothing was submitted", highlight=False)  # fmt: skip
+    table = Table("field", "wanted", "the form holds", "", show_lines=False)
+    for x in f["fields"]:
+        mark = "[green]✓[/]" if x["ok"] else "[red]✗[/]"
+        table.add_row(x["label"][:60], str(x["wanted"])[:50], str(x["got"])[:50], mark)
+    console.print(table)
+    for line in f.get("problems", []):
+        console.print(f"  [red]problem: {line}[/]", highlight=False)
+    for line in f.get("warnings", []):
+        console.print(f"  [yellow]warning: {line}[/]", highlight=False)
+    if f.get("screenshot"):
+        console.print(f"  screenshot: {f['screenshot']}  [dim](review <#> --open)[/]",
+                      highlight=False)  # fmt: skip
+
+
 def _print_payload(app: dict, payload: dict) -> None:
     kind = payload.get("kind")
     console.print(f"[bold]#{app['id']}[/] {app['thread_id']} — waiting for your [yellow]{kind}[/]")
@@ -751,7 +790,7 @@ def _print_payload(app: dict, payload: dict) -> None:
         shown = "[dim](left blank)[/]" if item["status"] == "skip" else str(answer)
         table.add_row(item["label"], shown, item["source"])
     console.print(table)
-    console.print(f"form: {p['form']['status']} ({p['form'].get('milestone', '')})")
+    _print_form(p["form"])
     console.print(f"packet [bold]{payload['packet_hash']}[/]")
     if payload.get("error"):
         console.print(f"[red]{payload['error']}[/]")
@@ -804,13 +843,24 @@ def pending() -> None:
 
 
 @app.command()
-def review(app_id: Annotated[int, typer.Argument(help="Application number (#).")]) -> None:
+def review(
+    app_id: Annotated[int, typer.Argument(help="Application number (#).")],
+    open_shot: Annotated[
+        bool, typer.Option("--open", help="Open the filled form's screenshot.")
+    ] = False,
+) -> None:
     """Show what a paused application is waiting for."""
     from jobhunt.apply import driver
 
     async def run(services, graph, http):
         app = services.applications.get(app_id)
-        _print_payload(app, await driver.waiting_payload(graph, app))
+        payload = await driver.waiting_payload(graph, app)
+        _print_payload(app, payload)
+        shot = (payload.get("packet") or {}).get("form", {}).get("screenshot")
+        if open_shot and shot:
+            import os
+
+            os.startfile(services.settings.paths.root / shot)  # noqa: S606 - Windows viewer
 
     _app_runner(run)
 

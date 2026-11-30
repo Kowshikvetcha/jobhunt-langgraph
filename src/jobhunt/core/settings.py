@@ -156,6 +156,23 @@ class TailorSettings(BaseModel):
     browser_channel: str = "chrome"
 
 
+class BrowserSettings(BaseModel):
+    """The browser that fills application forms (M6, ADR-028)."""
+
+    # "launch": a separate Chrome started for each form and closed after it
+    #           (public ATS forms need no login; your own Chrome is never touched).
+    # "attach": your logged-in automation Chrome over CDP (needed for Naukri, M7).
+    mode: Literal["launch", "attach"] = "launch"
+    cdp_url: str = "http://127.0.0.1:9222"
+    channel: str = "chrome"  # launch mode: "chrome" = installed Chrome; "" = Playwright's
+    headless: bool = True  # launch mode only
+    # Wait this long for another process to finish with the browser, then give up.
+    lock_timeout_seconds: float = Field(120.0, ge=0)
+    navigation_timeout_seconds: float = Field(90.0, gt=0)
+    # Failure snapshots (screenshot + HTML) older than this are deleted.
+    snapshot_keep_days: int = Field(14, ge=1)
+
+
 class Paths(BaseModel):
     root: Path
     config: Path
@@ -220,8 +237,12 @@ class Paths(BaseModel):
 
     @property
     def artifacts(self) -> Path:
-        """Generated files (résumés now; screenshots and snapshots from M6)."""
+        """Generated files: résumés (M5), filled-form screenshots and failure snapshots (M6)."""
         return self.state / "artifacts"
+
+    @property
+    def browser_lock(self) -> Path:
+        return self.state / "browser.lock"
 
 
 class AppSettings(BaseModel):
@@ -234,6 +255,7 @@ class AppSettings(BaseModel):
     triage: TriageSettings = TriageSettings()
     answers: AnswersSettings = AnswersSettings()
     tailor: TailorSettings = TailorSettings()
+    browser: BrowserSettings = BrowserSettings()
     tracing_enabled: bool = False  # from JOBHUNT_TRACING in .env
     models_raw: dict[str, Any] = Field(default_factory=dict, repr=False)
 

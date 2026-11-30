@@ -1,32 +1,38 @@
 """Nodes and routing of the application graph (wiring: graph.py).
 
     load_job --(qualified)--> tailor ─┐
-        └──(anything else)--> review ─┤ (approve)        ┌─> submit ─┐
-                                      ├─> answers ─┴─> prepare -> approve -┤          ├─> record
-                                      └─(reject) ──────────────────────────┴─(reject)─┘
+        └──(anything else)--> review ─┤ (approve)                       ┌─> submit ─┐
+                                      ├─> answers ─┴─> fill_form -> prepare -> approve -┤        ├─> record
+                                      └─(reject) ─────────────────────────────────────────┴(reject)┘
 
 Rules that keep a paused thread safe (chapter 08):
 * An interrupt node only builds a payload and reads the answer. Everything
   before interrupt() runs again on every resume, so nothing there may have a
   side effect.
-* Side effects (writing the applications row; in M6b, submitting) live in
-  their own nodes AFTER the pause, and are written to be safe to repeat.
-"""
+* Side effects (writing the applications row; the browser in fill_form; in
+  M6b, submitting) live in their own nodes, and are written to be safe to repeat.
+"""  # noqa: E501
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+from pathlib import Path
 from typing import Any, Literal
 
 from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
+from jobhunt.answers.facts import load_facts
+from jobhunt.apply.channels import greenhouse
+from jobhunt.apply.form import calling_code, form_plan, packet_form
 from jobhunt.apply.state import ApplicationState, Decision
+from jobhunt.core.browser import snapshot
 from jobhunt.core.context import AppContext, get_services
 from jobhunt.core.jobs import utc_now
 from jobhunt.tailor.graph import graph as tailor_graph
+from jobhunt.tailor.resume import relpath, safe_name
 
 # ATS whose application forms the project will fill (M6). Others: handed to you.
 SUPPORTED_CHANNELS = {"greenhouse", "lever", "ashby", "workable", "smartrecruiters",
@@ -141,7 +147,76 @@ async def tailor(state: ApplicationState) -> dict:
 
 
 # --------------------------------------------------------------------------
-# prepare: the packet you approve (M6a adds the filled form and a screenshot)
+# fill_form: fill the real form in a browser and read it back (dry run: no submit)
+# --------------------------------------------------------------------------
+def _form_skip(status: str, reason: str) -> dict:
+    return {"form": {"status": status, "reason": reason},
+            "events": [f"{utc_now()} form: {status} ({reason})"]}  # fmt: skip
+
+
+async def fill_form(state: ApplicationState, runtime: Runtime[AppContext]) -> dict:
+    # LEARN: a node with a side effect in the OUTSIDE world. It runs after the
+    # join (both branches done) and before prepare, never inside the approve
+    # pause: code before interrupt() re-runs on every resume. Filling without
+    # submitting is safe to repeat, so a crash here is fixed by `continue`.
+    answers = state.get("answers") or {}
+    if answers.get("status") == "abandoned":
+        return _form_skip("skipped", "you gave up at the questions")
+    if state["channel"] != "greenhouse":
+        why = ("this ATS's forms are filled from M6c" if state["channel"] != "handoff"
+               else "no form filler for this site: you apply by hand")  # fmt: skip
+        return _form_skip("not_supported", why)
+    tailored = state.get("tailored") or {}
+    if not tailored.get("pdf"):
+        why = tailored.get("pdf_error") or tailored.get("reason") or tailored.get("status")
+        return _form_skip("blocked", f"no résumé PDF to upload ({why})")
+    job = state["job"]
+    if not (job.get("board_token") and job.get("ats_job_id")):
+        return _form_skip("blocked", "the posting has no Greenhouse board/job id")
+
+    services = await get_services(runtime)
+    settings = services.settings
+    if services.browser is None:
+        return _form_skip("unavailable", "no browser configured")
+    root = settings.paths.root
+    facts = await asyncio.to_thread(load_facts, settings.paths.facts)
+    plan = form_plan(answers, root / tailored["file"])
+    url = greenhouse.form_url(job["board_token"], job["ats_job_id"])
+    stamp = utc_now().replace(":", "").replace("-", "")[:15]
+    folder = settings.paths.artifacts / "forms" / safe_name(state["job_id"]) / stamp
+    snaps = settings.paths.artifacts / "snapshots"
+    keep = settings.browser.snapshot_keep_days
+    # BrowserBusy / BrowserUnavailable are NOT caught: the run stops with the
+    # reason on the applications row, and `jobhunt continue` tries again.
+    async with services.browser.page() as page:
+        try:
+            report = await greenhouse.fill_form(
+                page, url, plan, country=facts.identity.country,
+                calling_code=calling_code(facts.identity.phone, facts.identity.phone_e164),
+                screenshot=folder / "form.png",
+            )  # fmt: skip
+        except Exception as exc:
+            first = (str(exc).strip().splitlines() or [type(exc).__name__])[0][:200]
+            report = {"status": "error", "url": url, "reason": first}
+        if report["status"] != "filled":
+            shot = await snapshot(
+                page,
+                snaps,
+                state["job_id"],
+                f"form_{report['status']}",
+                note="; ".join(report.get("problems", [])),
+                keep_days=keep,
+            )
+            report["snapshot"] = {k: relpath(Path(v), root) for k, v in shot.items()}
+    if report.get("screenshot"):
+        report["screenshot"] = relpath(Path(report["screenshot"]), root)
+    n_ok = sum(1 for f in report.get("fields", []) if f["ok"])
+    detail = report.get("reason") or f"{n_ok}/{len(report.get('fields', []))} fields read back"
+    return {"form": report, "events": [f"{utc_now()} form: {report['status']} ({detail})"]}
+
+
+# --------------------------------------------------------------------------
+# prepare: the packet you approve: résumé, answers, and the form as read back
 # --------------------------------------------------------------------------
 def _packet_answers(answers: dict[str, Any]) -> dict[str, Any]:
     """What the approval shows (and what its hash covers): each answer and where it came from."""
@@ -163,7 +238,7 @@ async def prepare(state: ApplicationState) -> dict:
         "channel": state["channel"],
         "resume": state["tailored"],
         "answers": _packet_answers(state["answers"]),
-        "form": {"status": "not_filled", "milestone": "M6a"},
+        "form": packet_form(state.get("form") or {"status": "not_filled"}),
         "mode": state["mode"],
     }
     return {

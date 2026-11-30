@@ -22,6 +22,11 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Fail closed** | When a check cannot confirm something, treat it as failing: a judge's missing verdict fails the item; a failing item reverts to your wording. (M5) |
 | **State mapping** | Calling a subgraph from inside a node and translating parent state to its input and its output back, when the two graphs share no keys. (M5) |
 | **Content-addressed** | Named by a hash of the content: a résumé's folder is its Markdown's SHA-256 prefix, so writing it again rewrites the same files. (M5) |
+| **Read-back** (this repo) | After filling a form, reading each field's value from the page and comparing it with what was approved; a field that cannot be read counts as wrong. (M6a) |
+| **Dry run** | Every step of an application except the irreversible one: the form is filled and read back, never submitted. Fixed per thread in `mode`. (M3, M6a) |
+| **Launch / attach** (this repo) | The two browser modes: start a fresh headless Chrome per form, or connect to the logged-in automation Chrome over CDP (Chrome DevTools Protocol). (M6a) |
+| **Route interception** | Playwright's `page.route`: answer a page's requests yourself, so tests run real browser code against local HTML. (M6a) |
+| **Failure snapshot** (this repo) | Screenshot + HTML of the page saved when a form step fails, under `state/artifacts/snapshots/`. (M6a) |
 | **Reversible masking** (this repo) | Private values replaced by numbered placeholders (`[private-1]`) before an LLM call and restored in its output (`core.pii.Masker`). (M5) |
 | **Streaming / `stream_mode`** | Getting results while the graph runs: `updates` (per-node changes), `values` (full state), `messages` (LLM tokens), `custom`. |
 | **Agent Server / `langgraph dev`** | The server that hosts graphs listed in `langgraph.json`; Studio talks to it. |

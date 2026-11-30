@@ -8,7 +8,7 @@ It is built on **[LangGraph](https://docs.langchain.com/oss/python/langgraph/ove
 as a *learning project*: each LangGraph concept, library and design decision is
 documented next to the code that uses it.
 
-> **Status: Milestone 5 (résumé tailoring).** Discover fetches every configured
+> **Status: Milestone 6a (forms filled in a dry run).** Discover fetches every configured
 > ATS board and remote feed in parallel (~115 sources, ~19,000 postings in under
 > 40 s). Triage narrows them with rules, then an LLM fit assessment and a judge
 > for borderline cases (~$0.25 a full run; re-runs come from a cache). Each
@@ -20,7 +20,10 @@ documented next to the code that uses it.
 > tailors your résumé: an LLM rewrites, code rules and a judge check every
 > claim against your master résumé, and anything still unsupported goes back
 > to your own wording (one round, $0.015, a one-page PDF on a real posting).
-> Still a dry run: filling and submitting come in M6. See the
+> Then it fills the real Greenhouse form in a headless browser, reads every
+> field back and screenshots it, and your approval covers the form as read
+> back (15 of 15 fields on a live posting). Nothing is submitted yet: that is
+> M6b. See the
 > [roadmap](docs/learn/00-roadmap.md).
 
 ## How it works
@@ -36,7 +39,7 @@ flowchart LR
     T --> A1[application thread<br/>one per job]
     A1 --> TL[tailor<br/>rewrite, rules + judge check, PDF]
     A1 --> AN[answers<br/>answer bank + ask you]
-    TL --> P[prepare<br/>dry-run fill]
+    TL --> P[fill form<br/>dry run: fill, read back]
     AN --> P
     P --> AP{{approve?<br/>interrupt}}
     AP -->|yes| S[submit + confirm]
@@ -71,7 +74,7 @@ uv run jobhunt eval-triage               # labelled sample set (~$0.01)
 uv run jobhunt tailor <job id>           # a résumé for one job: every change + cost (M5)
 uv run jobhunt apply --top 3             # one thread per job, each pauses for you (M3)
 uv run jobhunt pending                   # what waits for your decision
-uv run jobhunt review 1                  # the questions or packet behind application #1
+uv run jobhunt review 1 --open           # the questions or packet behind #1 (--open: form screenshot)
 uv run jobhunt answer 1                  # answer its open questions (saved to your bank) (M4)
 uv run jobhunt approve 1                 # or: reject 1 --note "why"
 uv run jobhunt answers list              # your answer bank; --search "notice period"
@@ -100,6 +103,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 | [09 The Store](docs/learn/09-store-memory.md) | long-term memory across threads, namespaces, an embedding index, why a similarity score is not enough |
 | [10 Subgraphs](docs/learn/10-subgraphs.md) | a compiled graph as a node, input/output schemas, a pause inside a subgraph, one batched interrupt |
 | [11 Workflow patterns](docs/learn/11-workflow-patterns.md) | the five patterns, evaluator-optimizer with cited drafts and rules before the judge, a subgraph called from a node, reversible masking |
+| [12 Browser nodes](docs/learn/12-browser-nodes.md) | the browser as a dependency, side effects in their own node, launch vs CDP attach, fail-closed read-back, testing with `page.route` |
 | [Glossary](docs/learn/glossary.md) | Every LangGraph/LangChain term used here |
 | [Decisions](docs/decisions/README.md) | Why each library and design choice was made (ADRs) |
 

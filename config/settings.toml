@@ -118,3 +118,18 @@ max_bullet_words = 45
 keywords = 25                 # job keywords ranked (and used for the coverage figure)
 pdf = true                    # false: Markdown + HTML only
 browser_channel = "chrome"    # Playwright channel for the PDF; "" = Playwright's own Chromium
+
+[browser]
+# The browser that fills application forms (M6, ADR-028). Nothing is ever
+# submitted without your approval; M6a only fills, reads back and screenshots.
+# "launch": a separate Chrome started per form and closed after it (public ATS
+#           forms need no login; your own browser is never touched).
+# "attach": your logged-in automation Chrome over CDP (Naukri, M7). Start it with
+#           its own --user-data-dir and --remote-debugging-port=9222.
+mode = "launch"
+cdp_url = "http://127.0.0.1:9222"
+channel = "chrome"            # launch mode: installed Chrome; "" = Playwright's Chromium
+headless = true               # launch mode only
+lock_timeout_seconds = 120    # wait for another jobhunt process to finish with the browser
+navigation_timeout_seconds = 90
+snapshot_keep_days = 14       # failure snapshots (screenshot + HTML) kept this long

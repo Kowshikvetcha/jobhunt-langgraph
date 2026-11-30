@@ -36,6 +36,9 @@ flowchart LR
   answers, rewrites your résumé for the job: an LLM writes with **citations**,
   **code rules then a judge** check every claim, findings go back for one more
   round, and whatever still fails goes **back to your wording**. Then a PDF.
+- **fill_form** (M6a) fills the real form in a headless browser from your
+  approved answers, **reads every field back**, screenshots it and never
+  submits; your approval covers the form as it was read back.
 - The graphs never call each other. **They share the database.** That keeps
   each one replaceable, and that is why the CLI can run them separately.
 
@@ -173,8 +176,8 @@ processes**, connected only by `state/checkpoints.db` and the `applications` tab
    copy the thread's position from `aget_state()` into the row → release.
 3. **The graph** ([apply/nodes.py](../src/jobhunt/apply/nodes.py)):
    `load_job` → `route_after_load` (qualified → `["tailor", "answers"]`, else
-   `review` pauses) → the join `add_edge(["tailor","answers"], "prepare")` →
-   `prepare` builds the packet and its hash → **`approve`** calls
+   `review` pauses) → the join `add_edge(["tailor","answers"], "fill_form")` →
+   `fill_form` (M6a, section 9) → `prepare` builds the packet and its hash → **`approve`** calls
    `interrupt(payload, response_schema=Decision)`: the thread is saved and the
    process exits.
 4. **`jobhunt pending`** reads waiting rows (SQL only). **`jobhunt approve 1`**
@@ -275,7 +278,41 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
    approval covers that exact file; `jobhunt review <#>` shows the changes
    (`_print_resume` in [cli.py](../src/jobhunt/cli.py)).
 
-## 9. Cross-cutting pieces
+## 9. Fill form: from approved answers to a form you can see (M6a)
+
+`fill_form` ([apply/nodes.py](../src/jobhunt/apply/nodes.py)) runs after the
+join and before `prepare`, never inside the approval pause.
+
+1. **When not to fill**: answers abandoned → `skipped`; not Greenhouse →
+   `not_supported` (other ATS from M6c) or a hand-off; no tailored PDF or no
+   board/job id → `blocked`. These are data in the packet, not errors.
+2. **The plan**: `form_plan()` ([apply/form.py](../src/jobhunt/apply/form.py))
+   turns answer items with status `ok` into `FieldPlan`s: the résumé field
+   gets the tailored PDF, `phone` and `location` get their own kinds, and
+   non-required self-identification is `voluntary`.
+3. **The page**: `async with services.browser.page()`
+   ([core/browser.py](../src/jobhunt/core/browser.py)) takes
+   `state/browser.lock`, starts a headless Chrome (`launch`) or opens a tab in
+   the automation Chrome (`attach`), and closes it after. `BrowserBusy` /
+   `BrowserUnavailable` stop the run (`jobhunt continue` retries).
+4. **The fill**: `greenhouse.fill_form()`
+   ([apply/channels/greenhouse.py](../src/jobhunt/apply/channels/greenhouse.py))
+   opens `form_url(token, job_id)`, refuses a redirect off greenhouse.io, and
+   per kind: `fill_text`, `pick` (react-select: open, filter, click the
+   `match_option` option), `pick_many` (checkboxes), the phone's Country
+   picker then the number, `pick_location` (click a geocode suggestion chosen
+   by `place_score`), `upload`. Then it waits `READBACK_SETTLE_MS`, reads
+   every field back (`_read_back`; an error counts as wrong), runs
+   `unfilled_required()` for required controls outside the plan, and takes a
+   full-page screenshot. It never clicks submit.
+5. **The report** goes into state as `form` (paths relative to the repo root;
+   a `snapshot()` of screenshot + HTML for anything but `filled`).
+   `prepare` puts `packet_form(form)` — each field's wanted and read-back
+   value — into the packet and its hash. `jobhunt review <#> --open` shows the
+   table (`_print_form` in [cli.py](../src/jobhunt/cli.py)) and opens the
+   screenshot.
+
+## 10. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -287,8 +324,9 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
 | Privacy in traces | [core/tracing.py](../src/jobhunt/core/tracing.py) | LangSmith only through an anonymizer built from `data/private_values.txt` |
 | Privacy in prompts | [triage/profile.py](../src/jobhunt/triage/profile.py), [core/pii.py](../src/jobhunt/core/pii.py) | the profile is minimised and masked before any LLM call; text an LLM rewrites uses numbered placeholders (`Masker`) restored locally; `data/facts.toml` never goes to an LLM |
 | Schema changes | [core/db.py](../src/jobhunt/core/db.py) | numbered migrations, version in `PRAGMA user_version` |
+| The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach; snapshots on failure |
 
-## 10. How it is tested
+## 11. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -302,6 +340,13 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
   [test_answers_flow.py](../tests/test_answers_flow.py),
   [test_tailor_graph.py](../tests/test_tailor_graph.py)). Every step of an
   application test opens a new graph and checkpointer, like a new process.
+- **Browser tests:** `FixtureBrowser` ([tests/browser_fakes.py](../tests/browser_fakes.py))
+  runs real headless Chrome and answers every request from
+  [tests/fixtures/greenhouse_form.html](../tests/fixtures/greenhouse_form.html)
+  (`page.route`), so the filler runs unchanged against a copy of the live DOM
+  ([test_greenhouse_form.py](../tests/test_greenhouse_form.py),
+  [test_application_form.py](../tests/test_application_form.py)). Skipped
+  where Chrome is not installed.
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
@@ -310,7 +355,7 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 11. Where to change things
+## 12. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -326,9 +371,11 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
 | change your master résumé | `data/resume_source.md` (keep the shape of `samples/resume.example.md`) | `jobhunt tailor <job> --no-llm` to see it parsed |
 | allow more or fewer rewrite rounds | `[tailor] max_rounds` in `data/preferences.toml` | `jobhunt tailor <job>` |
 | add a rule the tailor checks | `tailor/checks.py` `_content_checks` / `check_draft` | a case in `tests/test_tailor_rules.py` |
+| watch the browser fill a form | `[browser] headless = false` in `data/preferences.toml` | `jobhunt apply <job>` |
+| support a new kind of form field | `apply/channels/greenhouse.py` `_fill_one` + `_read_back` | a field in `tests/fixtures/greenhouse_form.html` and a test |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 12. Suggested reading order
+## 13. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -348,6 +395,9 @@ context and checkpointer reach the child on their own. `uv run jobhunt tailor
 6. [tailor/graph.py](../src/jobhunt/tailor/graph.py), then
    [tailor/nodes.py](../src/jobhunt/tailor/nodes.py) and
    [tailor/checks.py](../src/jobhunt/tailor/checks.py).
-7. [core/context.py](../src/jobhunt/core/context.py) and
+7. [apply/channels/greenhouse.py](../src/jobhunt/apply/channels/greenhouse.py)
+   with [core/browser.py](../src/jobhunt/core/browser.py) and the fixture
+   [tests/fixtures/greenhouse_form.html](../tests/fixtures/greenhouse_form.html).
+8. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-8. Any test file next to what you just read.
+9. Any test file next to what you just read.

@@ -84,7 +84,7 @@ async def test_qualified_job_pauses_for_approval_then_finishes(services):
         "looks good",
     )
     assert state["outcome"] == {"status": "approved_dry_run", "submitted": False}
-    assert len(state["events"]) == 6  # load, tailor, prepare, approval, submit, record
+    assert len(state["events"]) == 7  # load, tailor, form, prepare, approval, submit, record
     assert state["answers"]["counts"] == {"ok": 6}  # every standard question from facts
 
     async with open_graph(services) as graph:  # a finished thread is never re-run
@@ -196,7 +196,7 @@ async def test_history_and_a_fork_rerun_side_effects(services):
         await driver.decide(services, graph, app["id"], "approve")
         hist = await driver.history(graph, app)
         assert hist[0]["next"] == [] and hist[-1]["source"] == "input"
-        assert all(h["graph_version"] == "application-v3" for h in hist)
+        assert all(h["graph_version"] == graph_module.GRAPH_VERSION for h in hist)
         waiting = next(h for h in hist if h["waiting"] == ["approve"])
         then = await driver.state_at(graph, app, waiting["checkpoint_id"])
         assert "approval" not in then and then["packet_hash"]

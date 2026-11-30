@@ -2,13 +2,13 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M5**; update the numbers and the built-vs-planned table as
+repository as of **M6a**; update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
 
 Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
-[Numbers](#numbers-to-remember) · [Stories](#four-stories) ·
+[Numbers](#numbers-to-remember) · [Stories](#five-stories) ·
 [Questions](#questions-and-answers) · [Built vs planned](#built-vs-planned) ·
 [Before the interview](#before-the-interview)
 
@@ -27,7 +27,9 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > Each application then answers the job's form from my facts and a bank of my
 > past answers, and asks me only what's left, in one pause. In parallel it
 > tailors my résumé: a model rewrites, and code rules plus a judge check every
-> claim against my master résumé before anything reaches the PDF.
+> claim against my master résumé before anything reaches the PDF. Then it
+> fills the real application form in a headless browser, reads every field
+> back, and I approve what the form actually holds.
 
 ### 2 minutes
 
@@ -67,7 +69,16 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > only then does a judge model look for inflated ownership or scope. Findings go
 > back for one more round; whatever still fails goes back to my own wording, so
 > nothing unchecked ever reaches the résumé. A real run took one round and cost
-> under two cents. Filling and submitting the form come next.
+> under two cents.
+>
+> Then a **fill_form** node opens the real Greenhouse form in a headless
+> browser, fills it from my approved answers only, waits for the page to
+> settle and reads every field back; anything it can't read counts as wrong,
+> and required fields it wasn't told about are reported, never guessed. It
+> screenshots the form and never presses submit. My approval is bound to that
+> read-back. On a live posting it read back 15 of 15 fields — after the live
+> run caught two things my local test page had wrong. The guarded submit
+> comes next.
 
 ---
 
@@ -94,8 +105,9 @@ flowchart LR
     end
     subgraph AP["application graph (one thread per attempt)"]
         L[load_job] --> TA["tailor subgraph (called): rewrite → rules → judge → loop ≤ 2 → PDF"] & AN["answers subgraph: facts, Store, LLM + judge, one pause"]
-        TA --> PR[prepare]
-        AN --> PR
+        TA --> FF["fill_form: browser fills, reads back, never submits"]
+        AN --> FF
+        FF --> PR[prepare]
         PR --> APP{{"approve (pause)"}}
         APP --> SU[submit] --> RE[record]
     end
@@ -148,7 +160,9 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **0.85** | similarity needed to reuse a saved answer for a reworded question; real paraphrases scored 0.68–0.79, identical wording 0.95–1.00 |
 | **0.488 → 0.913** | the score for a reworded question in the bank's test, before and after fixing one silently ignored setting (story 4) |
 | **1 round · $0.0146** | tailoring a real résumé: one rewrite, rules passed, the judge supported every item; one-page PDF |
-| **216 + 5** | offline tests + live tests against the real models |
+| **15 / 15** | fields read back as approved on a live Greenhouse form (13 / 15 on the first run, before two fixes the live run revealed) |
+| **1 of 13** | questions on that live form that had to be asked; facts and the answer bank answered the rest |
+| **237 + 5** | offline tests (incl. real headless Chrome against a local copy of the form) + live tests against the real models |
 
 ### The triage funnel
 
@@ -162,7 +176,7 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 
 ---
 
-## Four stories
+## Five stories
 
 For "tell me about a hard bug", "a time you measured before optimising", "how
 do you work with LLMs" and "a time a test caught something". Each one really
@@ -248,6 +262,24 @@ happened in this project.
   0.861 and looked fine, because a short value hid the problem.
 - **Lesson.** "It works" is not "it works for the reason I think". Check what
   a library actually did, and pin it with a test that would fail otherwise.
+
+### 5. The test page that agreed with me
+
+- **Situation.** The form filler passed every test against a local copy of a
+  Greenhouse form I had built from probing live pages.
+- **Problem.** The first dry run on a live posting read back 13 of 15
+  fields. The résumé "wasn't attached", and race wasn't filled.
+- **What I found.** The failure snapshot showed Greenhouse *removes* the file
+  input once a file is chosen and shows the name elsewhere; my read-back
+  looked at an input that no longer existed. And the race select only
+  appears after a Hispanic/Latino question that the form's API doesn't list.
+  My test page had copied my assumptions, so it agreed with my code.
+- **Result.** Two fixes, and the test page now copies the live behaviour too.
+  The next live run read back 15 of 15. Because the read-back fails closed,
+  the bug showed up as a refused form, not as an application with no résumé.
+- **Lesson.** A fixture is only as good as what you observed. Run against
+  the real thing early, keep a snapshot of every failure, and feed what you
+  learn back into the fixture.
 
 ---
 
@@ -530,6 +562,33 @@ the original text.
 - **In the code:** `route_after_check` in `tailor/nodes.py`.
 </details>
 
+<details><summary><b>Where do side effects go in a LangGraph graph?</b></summary>
+
+In their own nodes, placed so that re-running them is safe. `fill_form`
+drives a browser, so it sits after the join and before `prepare`, never
+inside the approval node: code before `interrupt()` runs again on every
+resume, so a browser there would refill the form every time I looked at the
+packet. `prepare` stays a pure function of state, which keeps the packet hash
+cheap to rebuild. A dry-run fill changes nothing on the site, so a crash
+mid-fill is fixed by running the node again. Environment failures (browser
+busy, Chrome not running) raise and stop the run; form problems become data
+in the packet.
+
+- **In the code:** `fill_form` in `apply/nodes.py`, ADR-029.
+- **Likely follow-up:** "And the real submit?" It can't be repeated blindly:
+  M6b writes "submit clicked" before the click and never clicks twice.
+</details>
+
+<details><summary><b>Why isn't the browser page in graph state?</b></summary>
+
+A Playwright page is a live connection to a browser process: it can't be
+serialised into a checkpoint, and a thread may wait days for my approval. So
+the browser is a dependency in the run's context, a node gets a page for the
+length of an `async with`, and only a report and file paths go into state.
+
+- **In the code:** `BrowserProvider.page()` in `core/browser.py`, ADR-028.
+</details>
+
 ### LLM engineering
 
 <details><summary><b>Why not just ask the LLM for a fit score?</b></summary>
@@ -761,6 +820,31 @@ name into another role.
 - **In the code:** `Masker` in `core/pii.py`, `master_view` in `tailor/resume.py`, ADR-027.
 </details>
 
+<details><summary><b>How do you know the form holds what you approved?</b></summary>
+
+I read it back. After filling, the filler waits for the page to settle,
+then reads every field: an input's value, a dropdown's committed value, the
+checked boxes, the attached file's name. A field it can't read counts as
+wrong; the old version skipped those, which is failing open. It also scans
+the page for required fields still empty that weren't in the plan. The
+packet shows each field's wanted and read-back value with a screenshot, and
+the approval is bound to its hash.
+
+- **In the code:** `_read_back`, `unfilled_required` in `apply/channels/greenhouse.py`.
+</details>
+
+<details><summary><b>How do you test browser automation without a live site?</b></summary>
+
+Real headless Chrome, fake network. Playwright's `page.route` answers every
+request the page makes, so a test serves a local copy of the form for the
+real Greenhouse URL and the filler runs unchanged. The copy is deliberately
+unkind: a lookalike city listed first, suggestions that arrive late, a field
+that drops its value after typing, a submit button that records whether it
+was pressed. Then a dry run against a live posting checks the copy itself.
+
+- **In the code:** `tests/browser_fakes.py`, `tests/fixtures/greenhouse_form.html`.
+</details>
+
 ### Trade-offs
 
 <details><summary><b>Why SQLite and not Postgres?</b></summary>
@@ -820,7 +904,7 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M5. Describe the rest as the design you're
+Say "built" only for M0–M6a. Describe the rest as the design you're
 implementing next.
 
 | Milestone | What | Status |
@@ -831,7 +915,8 @@ implementing next.
 | M3 | Application thread per job: checkpointer, `interrupt()` for review and approval, CLI resume, history | built |
 | M4 | Screening answers: subgraph, facts rules, answer bank in the Store, LLM + judge, one batched pause | built |
 | M5 | Résumé tailoring: rules, LLM rewrite with citations, code checks + judge, bounded loop with revert, PDF | built |
-| M6–M7 | Filling and submitting forms after approval (browser), a form agent, Naukri | next (M6a) |
+| M6a | Greenhouse forms filled in a dry run: browser layer, read-back, the form in the approval | built |
+| M6b–M7 | Guarded submit after approval, a form agent for unknown forms, Naukri | next (M6b) |
 | M8–M10 | Gmail tracking, web console and daily run, LangSmith evaluations | planned |
 
 ---
@@ -845,6 +930,7 @@ implementing next.
 - `uv run jobhunt apply --top 1`, then `review`, `answer`, `approve` and `history` on it
 - `uv run jobhunt answers list --search "notice period"` and explain the scores
 - `uv run jobhunt tailor <id>` and explain one rewritten and one kept bullet
+- `uv run jobhunt apply <greenhouse id>`, then `review 1 --open`: explain one field's read-back
 - `uv run langgraph dev` and watch a graph in Studio
 - `uv run pytest`, and know what two of the graph tests prove
 

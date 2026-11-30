@@ -1,0 +1,157 @@
+<!doctype html>
+<!--
+A local stand-in for a Greenhouse application form (job-boards.greenhouse.io),
+built to the DOM observed on live postings in M6a:
+  * text fields: <input id="first_name">, <input id="question_2">, <textarea>
+  * selects: a react-select-like widget — div.select__container >
+    div.select__control > input#<name>[role=combobox]; options [role=option];
+    the committed value in .select__single-value
+  * the phone's Country select shows the calling code ("+91") once chosen
+  * the city field: #candidate-location with suggestions that load late
+  * multi-choice: checkboxes name="question_4[]"
+  * the résumé: a visually hidden <input type="file" id="resume">, replaced by
+    the file's name (.file-upload__filename) once a file is chosen
+Tests insert extra fields at <!-- EXTRA -->. Submitting sets window.__submitted.
+-->
+<html lang="en"><head><meta charset="utf-8"><title>Apply</title>
+<style>
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .select__control { border: 1px solid #888; min-height: 28px; padding: 2px 6px; cursor: text; }
+  .select__menu { border: 1px solid #ccc; background: #fff; }
+  .select__option { padding: 4px 6px; cursor: pointer; }
+  .select__option:hover { background: #def; }
+  .select__input { border: 0; outline: 0; min-width: 40px; }
+  label, legend { display: block; margin-top: 10px; font: 14px sans-serif; }
+  input[type=text], input[type=tel], textarea { width: 360px; }
+</style></head>
+<body>
+<h1>Data Engineer</h1>
+<form id="application-form">
+  <label for="first_name">First Name*</label>
+  <input id="first_name" type="text" aria-required="true">
+  <label for="last_name">Last Name*</label>
+  <input id="last_name" type="text" aria-required="true">
+  <label for="email">Email*</label>
+  <input id="email" type="text" aria-required="true">
+
+  <div class="select" data-id="country" data-label="Country*" data-required="true"
+       data-options='["Canada", "India", "United States"]'
+       data-render='{"Canada": "+1", "India": "+91", "United States": "+1"}'></div>
+  <label for="phone">Phone*</label>
+  <input id="phone" type="tel" aria-required="true">
+
+  <div class="select" data-id="candidate-location" data-label="Location (City)*"
+       data-required="true" data-async="geo"></div>
+
+  <div role="group" aria-labelledby="upload-label-resume" aria-required="true" class="file-upload">
+    <div id="upload-label-resume" class="label upload-label">Resume/CV*</div>
+    <div class="file-upload__wrapper">
+      <button type="button">Attach</button>
+      <label class="visually-hidden" for="resume">Attach</label>
+      <input id="resume" type="file" class="visually-hidden">
+    </div>
+  </div>
+
+  <div class="select" data-id="question_1" data-label="Do you need visa sponsorship?*"
+       data-required="true" data-options='["Yes", "No"]'></div>
+  <label for="question_2">What is your notice period?*</label>
+  <input id="question_2" type="text" aria-required="true">
+  <label for="question_3">Why do you want to join us?*</label>
+  <textarea id="question_3" aria-required="true"></textarea>
+
+  <fieldset><legend>Pronouns</legend>
+    <input type="checkbox" id="question_4[]_1" name="question_4[]" value="1"><label for="question_4[]_1">He/Him</label>
+    <input type="checkbox" id="question_4[]_2" name="question_4[]" value="2"><label for="question_4[]_2">She/Her</label>
+    <input type="checkbox" id="question_4[]_3" name="question_4[]" value="3"><label for="question_4[]_3">They/Them</label>
+    <input type="checkbox" id="question_4[]_4" name="question_4[]" value="4"><label for="question_4[]_4">I prefer not to say</label>
+  </fieldset>
+
+  <div class="select" data-id="gender" data-label="Gender"
+       data-options='["Male", "Female", "Decline To Self Identify"]'></div>
+  <!-- EXTRA -->
+  <button type="submit">Submit application</button>
+</form>
+<script>
+window.__submitted = false;
+document.getElementById('application-form').addEventListener('submit', (e) => {
+  e.preventDefault(); window.__submitted = true;
+});
+document.getElementById('resume').addEventListener('change', (e) => {
+  // like the live form: the file input is REPLACED by the chosen file's name
+  if (!e.target.files.length) return;
+  const name = e.target.files[0].name;
+  e.target.closest('.file-upload__wrapper').innerHTML =
+    `<div class="file-upload__filename"><p class="body body__secondary"></p>` +
+    `<button type="button" aria-label="Remove file">x</button></div>`;
+  document.querySelector('.file-upload__filename p').textContent = name;
+});
+document.querySelectorAll('[data-clears]').forEach((el) => {
+  // like a React re-render that drops a value it never stored
+  el.addEventListener('input', () => setTimeout(() => { el.value = ''; }, 150));
+});
+
+function geoSuggestions(text) {
+  const city = text.trim();
+  if (city.length < 2) return [];
+  const c = city[0].toUpperCase() + city.slice(1);
+  return [`${c} Heights, Far State, Elsewhere`, `${c}, Example State, Example Land`];
+}
+
+document.querySelectorAll('div.select').forEach((host) => {
+  const id = host.dataset.id, required = host.dataset.required === 'true';
+  const options = host.dataset.options ? JSON.parse(host.dataset.options) : [];
+  const render = host.dataset.render ? JSON.parse(host.dataset.render) : {};
+  host.className = 'select__container';
+  host.innerHTML = `<label for="${id}">${host.dataset.label}</label>
+    <div class="select__control"><div class="select__value-container">
+      <input id="${id}" role="combobox" class="select__input" type="text" autocomplete="off"
+             aria-required="${required}"></div></div>
+    <div class="select__menu" hidden></div>
+    ${required ? '<input class="x-requiredInput" required tabindex="-1" style="opacity:0;height:1px">' : ''}`;
+  const input = host.querySelector('input.select__input');
+  const menu = host.querySelector('.select__menu');
+  const control = host.querySelector('.select__value-container');
+  let timer = null;
+
+  function show(list) {
+    menu.innerHTML = '';
+    for (const label of list) {
+      const o = document.createElement('div');
+      o.setAttribute('role', 'option'); o.className = 'select__option'; o.textContent = label;
+      o.addEventListener('mousedown', (e) => { e.preventDefault(); commit(label); });
+      menu.appendChild(o);
+    }
+    menu.hidden = list.length === 0;
+  }
+  function filtered() {
+    const q = input.value.trim().toLowerCase();
+    return options.filter((o) => !q || o.toLowerCase().includes(q));
+  }
+  function refresh() {
+    if (host.dataset.async === 'geo') {
+      clearTimeout(timer); menu.hidden = true;
+      timer = setTimeout(() => show(geoSuggestions(input.value)), 400);  // loads late
+    } else {
+      show(filtered());
+    }
+  }
+  function commit(label) {
+    let sv = control.querySelector('.select__single-value');
+    if (!sv) { sv = document.createElement('div'); sv.className = 'select__single-value';
+               control.insertBefore(sv, input); }
+    sv.textContent = render[label] || label;
+    input.value = ''; menu.hidden = true;
+  }
+  input.addEventListener('focus', refresh);
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') menu.hidden = true;
+    if (e.key === 'ArrowDown') refresh();
+  });
+  input.addEventListener('blur', () => setTimeout(() => { menu.hidden = true; }, 100));
+  host.querySelector('.select__control').addEventListener('mousedown', (e) => {
+    if (e.target !== input) { e.preventDefault(); input.focus(); refresh(); }
+  });
+});
+</script>
+</body></html>

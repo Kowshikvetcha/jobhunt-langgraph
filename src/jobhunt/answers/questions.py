@@ -1,8 +1,9 @@
 """Which questions does an application form ask?
 
 * Greenhouse publishes each posting's form through its public API
-  (`.../jobs/<id>?questions=true`): standard fields, custom screening questions
-  and voluntary self-identification (demographic) questions.
+  (`.../jobs/<id>?questions=true`): standard fields, custom screening questions,
+  the city field (`location_questions`) and voluntary self-identification
+  questions (`compliance` = US EEOC, `demographic_questions`).
 * Other ATS forms are read from the page by the browser in M6; until then they
   get the standard questions every form asks.
 """
@@ -16,7 +17,8 @@ from typing_extensions import TypedDict
 from jobhunt.core.http import HttpClient
 from jobhunt.discover.sources.base import BoardNotFound, get_json
 
-Kind = Literal["text", "textarea", "select", "multiselect", "file"]
+# "location": Greenhouse's geocoded city field (filled by clicking a suggestion)
+Kind = Literal["text", "textarea", "select", "multiselect", "file", "location"]
 
 
 class Question(TypedDict):
@@ -59,6 +61,26 @@ def parse_greenhouse(data: dict) -> list[Question]:
                 section="standard" if field["name"] in STANDARD_IDS else "custom",
             )
         )
+    # The city field lives outside `questions` (with hidden latitude/longitude).
+    for q in data.get("location_questions") or []:
+        for f in q.get("fields") or []:
+            if f.get("name") == "location" and f.get("type") != "input_hidden":
+                out.append(Question(id="location", label=(q.get("label") or "Location").strip(),
+                                    required=bool(q.get("required")), kind="location",
+                                    options=[], section="standard"))  # fmt: skip
+    # US EEOC block: voluntary self-identification selects (#gender, #veteran_status...).
+    for block in data.get("compliance") or []:
+        for q in (block or {}).get("questions") or []:
+            for f in q.get("fields") or []:
+                if f.get("type") not in ("multi_value_single_select", "multi_value_multi_select"):
+                    continue
+                options = [str(v.get("label") or "") for v in f.get("values") or []]
+                out.append(Question(
+                    id=str(f["name"]), label=(q.get("label") or f["name"]).strip(),
+                    required=bool(q.get("required")),
+                    kind="multiselect" if f["type"] == "multi_value_multi_select" else "select",
+                    options=options, section="eeo",
+                ))  # fmt: skip
     demo = data.get("demographic_questions")
     blocks = demo if isinstance(demo, list) else [demo] if isinstance(demo, dict) else []
     for block in blocks:

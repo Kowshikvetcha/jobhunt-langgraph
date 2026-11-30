@@ -7,8 +7,9 @@ flowchart LR
     load_job -- "anything else" --> review{{"review (pause)"}}
     review -- "approve" --> tailor & answers
     review -- "reject" --> record
-    tailor[["tailor (calls the tailor subgraph)"]] --> prepare
-    answers[["answers (subgraph; may pause for questions)"]] --> prepare
+    tailor[["tailor (calls the tailor subgraph)"]] --> fill_form
+    answers[["answers (subgraph; may pause for questions)"]] --> fill_form
+    fill_form["fill_form (browser: fill + read back, never submit)"] --> prepare
     prepare --> approve{{"approve (pause)"}}
     prepare -. "you gave up at the questions" .-> record
     approve -- "approve" --> submit --> record
@@ -30,6 +31,7 @@ from langgraph.graph import END, START, StateGraph
 from jobhunt.answers.graph import build as build_answers
 from jobhunt.apply.nodes import (
     approve,
+    fill_form,
     load_job,
     prepare,
     record,
@@ -47,8 +49,8 @@ from jobhunt.core.context import AppContext
 # Stored on every checkpoint (run metadata) and on the applications row. Threads
 # can wait for days; when nodes change between milestones, this says which
 # graph a paused thread was started with. v2: the answers subgraph (M4);
-# v3: the tailor subgraph (M5).
-GRAPH_VERSION = "application-v3"
+# v3: the tailor subgraph (M5); v4: fill_form (M6a).
+GRAPH_VERSION = "application-v4"
 
 
 def build() -> StateGraph:
@@ -60,6 +62,7 @@ def build() -> StateGraph:
     # checkpointer: inside a checkpointed parent it is saved in the parent's
     # thread, and an interrupt inside it pauses the parent (chapter 10).
     builder.add_node("answers", build_answers().compile())
+    builder.add_node("fill_form", fill_form)
     builder.add_node("prepare", prepare)
     builder.add_node("approve", approve)
     builder.add_node("submit", submit)
@@ -68,9 +71,10 @@ def build() -> StateGraph:
     builder.add_edge(START, "load_job")
     builder.add_conditional_edges("load_job", route_after_load, ["tailor", "answers", "review"])
     builder.add_conditional_edges("review", route_after_review, ["tailor", "answers", "record"])
-    # LEARN: a JOIN. With a list of start nodes, "prepare" waits until BOTH
+    # LEARN: a JOIN. With a list of start nodes, "fill_form" waits until BOTH
     # tailor and answers have finished — answers may wait days for you.
-    builder.add_edge(["tailor", "answers"], "prepare")
+    builder.add_edge(["tailor", "answers"], "fill_form")
+    builder.add_edge("fill_form", "prepare")
     builder.add_conditional_edges("prepare", route_after_prepare, ["approve", "record"])
     builder.add_conditional_edges("approve", route_after_approve, ["submit", "record"])
     builder.add_edge("submit", "record")

@@ -17,6 +17,7 @@ from jobhunt.core.models import ModelRegistry, parse_models_config
 from jobhunt.core.services import Services
 from jobhunt.core.settings import load_settings
 from jobhunt.core.triage_store import TriageStore
+from tests.browser_fakes import need_chrome  # noqa: F401 - shared fixture
 
 REPO = Path(__file__).resolve().parents[1]
 

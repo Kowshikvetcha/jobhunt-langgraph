@@ -2,8 +2,9 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M10** (all milestones); update the numbers and the built-vs-planned table as
-milestones land.
+repository as of **M10** (all milestones) plus the first live day
+(2026-12-01); update the numbers and the built-vs-planned table as things
+change.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
 
@@ -28,7 +29,7 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > past answers, and asks me only what's left, in one pause. In parallel it
 > tailors my résumé: a model rewrites, and code rules plus a judge check every
 > claim against my master résumé before anything reaches the PDF. Then it
-> fills the real application form in a headless browser, reads every field
+> fills the real application form in a browser, reads every field
 > back, and I approve what the form actually holds. It submits only when I
 > approve with an explicit flag, at most once, and anything uncertain comes
 > back to me as a question. Forms that aren't published as data are read
@@ -83,8 +84,8 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > nothing unchecked ever reaches the résumé. A real run took one round and cost
 > under two cents.
 >
-> Then a **fill_form** node opens the real Greenhouse form in a headless
-> browser, fills it from my approved answers only, waits for the page to
+> Then a **fill_form** node opens the real Greenhouse form in a browser,
+> fills it from my approved answers only, waits for the page to
 > settle and reads every field back; anything it can't read counts as wrong,
 > and required fields it wasn't told about are reported, never guessed. It
 > screenshots the form and never presses submit. My approval is bound to that
@@ -226,7 +227,11 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **3 / 23 → 7 / 10** | Naukri postings qualified by rules when judged on card snippets, vs with full descriptions: so a new posting is saved only with its description |
 | **20 + 3** | real Naukri job pages read: Apply, or "Apply on company site" (handed to me, nothing clicked) |
 | **100 %** | the first evaluation run: fit 8/8, answers 12/12 with a 0 % false-answer rate, mail 14/14 (also 42/42 with all 14 emails in one call, three times), ~$0.02 |
-| **358 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
+| **6 / 6** | live applications on the first live day (5 Greenhouse, 1 Workable), each sent only after my approval and confirmed |
+| **4 of 5** | Greenhouse security codes read from my Gmail and typed in by jobhunt; the first I typed by hand, and it exposed a bug (the company was named only in the subject) |
+| **119 → 63 + 56** | first run of the tracker on my real inbox: emails fetched, dropped by rules without downloading their bodies, sorted by the LLM |
+| **4** | companies' thank-you mails the tracker later tied to their applications, by code |
+| **423 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -1168,9 +1173,10 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" for M0–M10: every milestone exists. What hasn't happened yet is
-in the status column (live runs that wait for my go-ahead); describe those as
-next steps, not as done.
+Say "built" for M0–M10: every milestone exists, and the system went live on
+2026-12-01. What hasn't happened yet is in the status column (Naukri's first
+live Apply, the scheduled task, uploads to LangSmith); describe those as next
+steps, not as done.
 
 | Milestone | What | Status |
 |---|---|---|
@@ -1181,12 +1187,13 @@ next steps, not as done.
 | M4 | Screening answers: subgraph, facts rules, answer bank in the Store, LLM + judge, one batched pause | built |
 | M5 | Résumé tailoring: rules, LLM rewrite with citations, code checks + judge, bounded loop with revert, PDF | built |
 | M6a | Greenhouse forms filled in a dry run: browser layer, read-back, the form in the approval | built |
-| M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built (first live submit after your go-ahead) |
+| M6b | Live submit after approval: write-ahead attempts, gates, refill must match, Gmail security codes, "did it go through?" | built; live: 6 applications sent after my approval and confirmed |
 | M6c | Other ATS forms read from the page, the form agent (read-only), hand-off to you | built |
 | M7 | Naukri: search in my logged-in Chrome (idle timeout + heartbeats), approval before Apply, drawer answered only from approved answers, rules and the bank, new questions back to me | built (no live Apply yet) |
-| M8 | Gmail tracker: rules screen, batched LLM sorting with checked answers, code matching, job progress | built (not run on my real inbox yet) |
-| M9 | Daily run (steps, caps, status, toast, Windows task) and a local web console (every pause, queued decisions, SSE) | built (the task not installed yet) |
-| M10 | Evaluations (fit, answers, mail) on LangSmith's evaluator API, portfolio README, system diagram | built (LangSmith upload needs a key) |
+| M8 | Gmail tracker: rules screen, batched LLM sorting with checked answers, code matching, job progress | built; run on my real inbox (119 emails), 4 thank-you mails tied to their applications |
+| M9 | Daily run (steps, caps, status, toast, Windows task) and a local web console (every pause, queued decisions, SSE) | built; daily run and console used on real data (the Windows task not installed yet) |
+| M10 | Evaluations (fit, answers, mail) on LangSmith's evaluator API, portfolio README, system diagram | built; run locally with real models (LangSmith upload needs a key) |
+| Going live | Forms filled in my own automation Chrome (ADR-043), confirmation by the company's thank-you mail, fixes from the first live day | built |
 
 ---
 

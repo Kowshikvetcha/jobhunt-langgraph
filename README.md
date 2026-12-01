@@ -73,7 +73,8 @@ the checkpointer. Details: [architecture](docs/architecture.md),
 | **4 / 4** | real ATS forms read by code alone (the agent runs only where code can't name a field) |
 | **9 / 9** | Naukri drawers closed before their Save that still offer "Apply" (closing sends nothing) |
 | **100 %** | latest evaluation run: fit 8/8, answers 12/12 (0 false answers), mail 14/14, ~$0.02 |
-| **358 + 5** | offline tests (real headless Chrome against local copies of the forms, fake models) + live tests |
+| **6 / 6** | live applications on the first live day, each sent only after my approval and confirmed |
+| **423 + 5** | offline tests (real headless Chrome against local copies of the forms, fake models) + live tests |
 
 ## Safety by design
 

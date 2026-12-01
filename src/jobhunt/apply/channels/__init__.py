@@ -42,6 +42,8 @@ def target(state: dict[str, Any], facts: Any) -> tuple[ModuleType, str, dict[str
             {
                 "country": ident.country,
                 "calling_code": calling_code(ident.phone, ident.phone_e164),
+                # the race select may hide behind this one (answered first)
+                "hispanic": facts.eeo.hispanic if facts.eeo.mode == "answer" else "",
             },
         )
     reading = state.get("reading") or {}

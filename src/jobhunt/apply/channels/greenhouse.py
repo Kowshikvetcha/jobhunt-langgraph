@@ -370,6 +370,13 @@ RACE_GATE = "hispanic_ethnicity"
 DECLINE_HINTS = ("decline", "not wish", "prefer not", "don't wish")
 
 
+async def _race_behind_gate(page: Any) -> bool:
+    """The race select is not shown yet, and the Hispanic/Latino one is."""
+    if await find_control(page, "race") is not None:
+        return False
+    return await find_control(page, RACE_GATE) is not None
+
+
 async def _race_via_gate(page: Any, want: str) -> str | None:
     """For a DECLINED race question whose select is not shown yet: the gate
     select's id, after declining there too. None when that does not apply."""
@@ -454,7 +461,7 @@ async def page_errors(page: Any) -> list[str]:
 # One form
 # --------------------------------------------------------------------------
 async def _fill_one(
-    page: Any, item: FieldPlan, country: str, calling_code: str
+    page: Any, item: FieldPlan, country: str, calling_code: str, hispanic: str = ""
 ) -> tuple[bool, str]:
     """(filled?, note). Read-back happens afterwards, for every field."""
     kind, name, value = item["kind"], item["id"], item["value"]
@@ -475,6 +482,15 @@ async def _fill_one(
     if kind == "select":
         if name == "race" and (gate := await _race_via_gate(page, str(value))):
             return await pick(page, gate, str(value)), "declined at the Hispanic/Latino question"
+        if name == "race" and hispanic and await _race_behind_gate(page):
+            # LEARN: answering, not declining (seen live, Oportun and phData):
+            # the race select appears only once the Hispanic/Latino question is
+            # answered, so answer that one first, from your facts.
+            if not await pick(page, RACE_GATE, hispanic):
+                return False, f"could not answer the Hispanic/Latino question ({hispanic!r})"
+            await page.wait_for_timeout(SETTLE_MS)
+            if await find_control(page, "race") is None:
+                return False, "no race question appeared after the Hispanic/Latino one"
         return await pick(page, name, str(value)), ""
     if kind == "multiselect":
         wants = value if isinstance(value, list) else [str(value)]
@@ -517,6 +533,7 @@ async def fill_form(
     *,
     country: str = "",
     calling_code: str = "",
+    hispanic: str = "",
     screenshot: Path | None = None,
     form_timeout_ms: int = 20_000,
     **_: Any,  # the generic portal's options (allowed hosts, reveal): not used here
@@ -548,7 +565,7 @@ async def fill_form(
 
     async def fill(item: FieldPlan) -> None:
         try:
-            ok, note = await _fill_one(page, item, country, calling_code)
+            ok, note = await _fill_one(page, item, country, calling_code, hispanic)
         except Exception as exc:
             ok, note = False, f"error while filling: {str(exc).splitlines()[0][:120]}"
         if ok:

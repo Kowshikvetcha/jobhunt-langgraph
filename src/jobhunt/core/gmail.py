@@ -7,9 +7,11 @@ Some Greenhouse boards answer a submit with "enter the 8-character security
 code we emailed you". The code is read from your mailbox, never guessed:
 
 * only mail received at or after the click (5 s slack);
-* only a code within 80 characters AFTER the words "security code";
+* only a code within 80 characters AFTER the words "security code" (or
+  "verification code") in the mail's body;
 * only 8 characters of A-Z/0-9 containing at least one digit;
-* when the company is known, only from a mail that names it;
+* when the company is known, only from a mail that names it, in its subject
+  or its body (Greenhouse names it in the subject only, seen live);
 * never a code already used (state: the otp_codes table).
 
 Gmail errors PROPAGATE: an expired token must not look like "no mail yet".
@@ -30,7 +32,8 @@ from jobhunt.core.attempts import normalize_company
 from jobhunt.discover.sources.text import html_to_text
 
 OTP_ARRIVAL_SLACK_S = 5
-OTP_ANCHOR = re.compile(r"security\s+code", re.I)
+OTP_ANCHOR = re.compile(r"(?:security|verification)\s+code", re.I)
+OTP_QUERY = 'subject:("security code" OR "verification code") newer_than:1d'
 OTP_ANCHOR_WINDOW = 80
 _OTP_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])([A-Z0-9]{8})(?![A-Za-z0-9])")
 
@@ -100,10 +103,14 @@ def otp_candidates(text: str) -> list[str]:
     return [c for c in _OTP_CANDIDATE.findall(text or "") if any(ch.isdigit() for ch in c)]
 
 
-def otp_from_message(text: str, company: str = "") -> list[str]:
-    """Codes from one security-code mail, anchored after "security code"."""
+def otp_from_message(text: str, company: str = "", subject: str = "") -> list[str]:
+    """Codes from one security-code mail's body, anchored after "security code".
+    The company may be named in the subject or the body."""
     text = text or ""
-    if company and not mentions_company(text, company):
+    # LEARN: the first live code ("Security code for your application to
+    # Capco") named the company only in its SUBJECT; checking the body alone
+    # turned a real code away, and the submit waited until it gave up.
+    if company and not mentions_company(f"{subject}\n{text}", company):
         return []
     out: list[str] = []
     for m in OTP_ANCHOR.finditer(text):
@@ -230,14 +237,14 @@ class GmailReader:
     def security_code(self, since_epoch: float, company: str, used: set[str]) -> str | None:
         """Newest unused code mailed since the click; None if none has arrived yet."""
         gmail = self._service()
-        q = 'subject:("security code") newer_than:1d'
-        found = gmail.users().messages().list(userId="me", q=q, maxResults=10).execute()
+        found = gmail.users().messages().list(userId="me", q=OTP_QUERY, maxResults=10).execute()
         for m in found.get("messages", []):
             full = gmail.users().messages().get(userId="me", id=m["id"], format="full").execute()
             if int(full.get("internalDate", "0")) // 1000 < since_epoch - OTP_ARRIVAL_SLACK_S:
                 continue
-            text = message_text(full.get("payload", {})) or full.get("snippet", "")
-            for code in otp_from_message(text, company):
+            payload = full.get("payload", {})
+            text = message_text(payload) or full.get("snippet", "")
+            for code in otp_from_message(text, company, _header(payload, "Subject")):
                 if code not in used:
                     return code
         return None

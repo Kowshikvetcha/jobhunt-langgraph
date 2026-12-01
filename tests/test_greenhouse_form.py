@@ -161,6 +161,37 @@ async def test_a_page_without_a_form_is_reported(tmp_path):
     assert report["status"] == "problems" and "no application form" in report["problems"][0]
 
 
+RACE_OPTIONS = '["Asian", "White", "Two or More Races", "Decline To Self Identify"]'
+BEHIND_THE_GATE = (
+    '<div class="select" data-id="hispanic_ethnicity" data-label="Are you Hispanic/Latino?" '
+    'data-options=\'["Yes", "No", "Decline To Self Identify"]\'></div><div id="race-box"></div>'
+    "<script>document.addEventListener('jh-commit', (e) => {"
+    "  if (e.detail.id !== 'hispanic_ethnicity' || e.detail.label !== 'No') return;"
+    "  const box = document.getElementById('race-box'); if (box.children.length) return;"
+    "  const host = document.createElement('div'); host.className = 'select';"
+    "  Object.assign(host.dataset, {id: 'race', label: 'Race',"
+    "                options: " + repr(RACE_OPTIONS) + "});"
+    "  box.appendChild(host); window.buildSelect(host); });</script>"
+)
+
+
+async def test_an_answered_race_question_answers_its_gate_first(resume, tmp_path):
+    # seen live (Oportun, phData): the race select appears only once the
+    # Hispanic/Latino question is answered; the answer to that comes from facts
+    plan = [*full_plan(resume), f("race", "Race", "select", "Asian", required=False,
+                                  voluntary=True)]  # fmt: skip
+    browser = FixtureBrowser({"job-boards.greenhouse.io": form_html(BEHIND_THE_GATE)})
+    report = await run(browser, plan, tmp_path, hispanic="No")
+    race = next(x for x in report["fields"] if x["id"] == "race")
+    assert report["status"] == "filled" and report["warnings"] == [], report["warnings"]
+    assert race["ok"] and race["got"] == "Asian"
+
+    # without your Hispanic/Latino answer nothing is guessed: a warning
+    report = await run(FixtureBrowser({"job-boards.greenhouse.io": form_html(BEHIND_THE_GATE)}),
+                       plan, tmp_path)  # fmt: skip
+    assert report["warnings"] == ["Race: could not be filled"]
+
+
 async def test_a_declined_race_question_is_declined_at_its_gate(resume, tmp_path):
     # Live forms render the API's "race" question as a Hispanic/Latino select
     # first; the race select appears only once that one is answered.

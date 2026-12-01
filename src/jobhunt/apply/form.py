@@ -18,7 +18,7 @@ from typing import Any
 from jobhunt.answers.resolvers import RESUME
 from jobhunt.apply.channels.greenhouse import FieldPlan
 
-KINDS = {"text", "textarea", "select", "multiselect"}
+KINDS = {"text", "textarea", "select", "multiselect", "date"}
 
 
 def form_plan(answers: dict[str, Any], resume_file: Path | None) -> list[FieldPlan]:

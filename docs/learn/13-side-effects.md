@@ -193,6 +193,17 @@ closed: a wrong assumption shows up as a question, not as a duplicate.
 
 ## Gotchas we hit
 
+- **The first live code was turned away.** Greenhouse's mail "Security code
+  for your application to Capco" names the company only in its SUBJECT; the
+  body says "Copy and paste this code into the security code field on your
+  application: …". The reader checked the company against the body alone, so
+  the right code never qualified, and the submit waited out its 8 minutes
+  while you finished the application by hand. The company is now checked
+  against subject + body (the code itself is still read from the body only),
+  "verification code" counts too, and a test uses Greenhouse's real wording.
+  Tests that fake the whole reader (`FakeGmail`) could not have caught it: the
+  new test fakes only the Gmail API underneath the real reader.
+
 - **A fixture that blocked its own submit** (above).
 - **A test that could reach real services.** An early `submit` fetched
   services before noticing there was no applications row; a bare test call

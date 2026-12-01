@@ -146,6 +146,77 @@ def test_codes_are_anchored_and_company_checked():
     assert otp_from_message("security code ABCDEFGH", "") == []  # no digit
     far = "security code" + " filler" * 20 + " AB12CD34"
     assert otp_from_message(far, "") == []  # beyond the 80-character window
+    assert otp_from_message("Your verification code is ZX98QW76.", "") == ["ZX98QW76"]
+
+
+# Greenhouse's real wording (first live submit): the body never names the
+# company, the subject does
+GH_SUBJECT = "Security code for your application to Acme"
+GH_BODY = ("Copy and paste this code into the security code field on your application: "
+           "AB12CD34 After you enter the code, resubmit your application.")  # fmt: skip
+
+
+def test_the_company_may_be_named_in_the_subject_only():
+    assert otp_from_message(GH_BODY, "Acme", GH_SUBJECT) == ["AB12CD34"]
+    assert otp_from_message(GH_BODY, "Other Corp", GH_SUBJECT) == []  # another employer's
+    assert otp_from_message(GH_BODY, "Acme") == []  # named nowhere: not trusted
+    # the subject's own words never become a code: only the body is searched
+    assert otp_from_message("no code here", "", "Security code AB12CD34 for Acme") == []
+
+
+class _Call:
+    def __init__(self, value):
+        self.value = value
+
+    def execute(self):
+        return self.value
+
+
+class FakeGmailApi:
+    """users().messages().list/get(...).execute(), as googleapiclient builds it."""
+
+    def __init__(self, mails: list[dict]):
+        self.mails, self.queries = mails, []
+
+    def users(self):
+        return self
+
+    def messages(self):
+        return self
+
+    def list(self, userId, q, maxResults):  # noqa: N803 - the API's own names
+        self.queries.append(q)
+        return _Call({"messages": [{"id": m["id"]} for m in self.mails]})
+
+    def get(self, userId, id, format):  # noqa: A002, N803
+        return _Call(next(m for m in self.mails if m["id"] == id))
+
+
+def gmail_with(tmp_path, *mails):
+    import base64
+
+    from jobhunt.core.gmail import GmailReader
+
+    token = tmp_path / "token.json"
+    token.write_text("{}", encoding="utf-8")
+    reader = GmailReader(token)
+    api = FakeGmailApi([
+        {"id": f"m{i}", "internalDate": str(int(at * 1000)),
+         "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subj}],
+                     "body": {"data": base64.urlsafe_b64encode(body.encode()).decode()}}}
+        for i, (subj, body, at) in enumerate(mails)
+    ])  # fmt: skip
+    reader._local.service = api
+    return reader, api
+
+
+def test_the_reader_finds_greenhouse_code_named_in_the_subject(tmp_path):
+    click = 1_764_580_244.0
+    reader, api = gmail_with(tmp_path, (GH_SUBJECT, GH_BODY, click + 3))
+    assert reader.security_code(click, "Acme", set()) == "AB12CD34"
+    assert "verification code" in api.queries[0]  # both wordings are searched
+    assert reader.security_code(click, "Acme", {"AB12CD34"}) is None  # already used
+    assert reader.security_code(click + 60, "Acme", set()) is None  # mailed before the click
     assert mentions_company("Welcome to ACME!", "Acme Inc.")
 
 

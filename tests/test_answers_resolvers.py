@@ -5,7 +5,17 @@ from __future__ import annotations
 import pytest
 
 from jobhunt.answers.facts import Facts
-from jobhunt.answers.resolvers import CONSENT, DECLINE, RESUME, Ask, Resolved, match_option, resolve
+from jobhunt.answers.nodes import _finalize
+from jobhunt.answers.resolvers import (
+    CONSENT,
+    DECLINE,
+    RESUME,
+    Ask,
+    Resolved,
+    match_option,
+    other_option,
+    resolve,
+)
 from jobhunt.core.settings import TriageGates, TriageSettings
 from jobhunt.triage.rules import GateConfig
 
@@ -77,6 +87,46 @@ def test_salary_reads_exactly_one_fact():
     assert isinstance(answer("Expected salary in USD?"), Ask)  # no foreign figure
     assert isinstance(answer("Current salary in EUR?"), Ask)  # currency mismatch
     assert isinstance(answer("What salary do you want?"), Ask)  # current or expected?
+
+
+def test_a_minimum_salary_to_consider_is_the_expected_one():
+    want = "25,00,000 INR"
+    label = "What is your minimum required yearly salary to consider this position?"
+    assert answer(label).answer == want
+    assert answer("What is the minimum salary you would accept?").answer == want
+    assert answer("Current CTC (required)").answer == "18,00,000 INR"  # "required" alone: current
+
+
+@pytest.mark.parametrize(
+    "label", ["Legal Name (First and Last)", "Full legal name", "Name (First and Last)"]
+)
+def test_a_legal_name_is_your_full_name(label):
+    got = answer(label)  # no full_name in FACTS: first and last
+    assert isinstance(got, Resolved) and got.answer == "Jane Example"
+
+
+def test_legal_first_and_last_names_stay_separate():
+    assert answer("Legal First Name").answer == "Jane"
+    assert answer("Legal Last Name").answer == "Example"
+
+
+def test_other_option_only_for_a_value_no_option_names():
+    assert other_option(["Bengaluru", "Other"], "Kochi, Kerala, India") == "Other"
+    assert other_option(["Bengaluru", "Other"], "Bangalore, Karnataka, India") is None  # same city
+    assert other_option(["Kochi (Infopark)", "Other"], "Kochi") is None  # near miss
+    assert other_option(["Yes", "Other"], "No") is None
+    assert other_option(["0-5", "Others"], "7") is None
+    assert other_option(["Bengaluru", "Pune"], "Kochi") is None  # no "Other" offered
+    assert other_option(["Bengaluru", "Other city", "Others"], "Kochi") is None  # which one?
+
+
+def test_other_is_taken_for_plain_facts_never_for_salary_or_a_model():
+    loc = q("Current Location", kind="select", options=["Bengaluru", "Other"])
+    item = _finalize(loc, 0, "Kochi, Kerala, India", "facts:identity.location")
+    assert item["status"] == "ok" and item["answer"] == "Other"
+    pay = q("Expected CTC?", kind="select", options=["10-15 LPA", "Other"])
+    assert _finalize(pay, 0, "42,00,000 INR", "facts:salary.expected_home")["status"] == "ask"
+    assert _finalize(loc, 0, "Kochi", "llm")["status"] == "ask"
 
 
 def test_years_and_skills():
@@ -173,6 +223,27 @@ def test_no_rule_returns_none_and_missing_facts_ask():
         (["I agree", "I do not agree"], CONSENT, "I agree"),
         (["India (+91)", "United States (+1)"], "India", "India (+91)"),
         (["Pune", "Mumbai"], "Delhi", None),
+        (["Bengaluru", "Other"], "Bangalore, Karnataka, India", "Bengaluru"),  # one city
+        # salaries in LPA: rupees converted; open bounds one way take the tightest
+        (
+            [
+                "less than 8 LPA",
+                "more than 8 LPA",
+                "less than 15 LPA",
+                "more than 15 LPA",
+                "Less or equal to 26 LPA",
+                "More than 26 LPA",
+            ],
+            "42,00,000 INR",
+            "More than 26 LPA",
+        ),  # fmt: skip
+        (["0-10 LPA", "10-20 LPA", "20-25 LPA", "25+ LPA"], "2200000", "20-25 LPA"),
+        (["0-10 LPA", "10-20 LPA", "20 LPA+"], "25 LPA", "20 LPA+"),
+        (["0-10 LPA", "10-20 LPA"], "USD 150000", None),  # another currency: asked
+        (["0-10 LPA", "10-20 LPA"], "50000", None),  # neither rupees a year nor lakhs
+        (["1+ years", "3+ years", "5+ years"], "6", "5+ years"),
+        (["less than 30 days", "less than 60 days"], "15 days", "less than 30 days"),
+        (["more than 8", "less than 15"], "10", None),  # bounds both ways: asked
     ],
 )
 def test_match_option(options, want, expected):

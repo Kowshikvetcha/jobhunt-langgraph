@@ -34,6 +34,7 @@ from jobhunt.answers.resolvers import (
     Ask,
     Resolved,
     match_option,
+    other_option,
     resolve,
 )
 from jobhunt.answers.state import AnswerItem, AnswersState, QuestionsReply, ResolveTask
@@ -115,6 +116,15 @@ def _not_answered(q: Question, order: int, why: str, suggestion: Any = None) -> 
     return item
 
 
+def _plain_fact(source: str) -> bool:
+    """A fact from data/facts.toml that may fall back to the form's "Other"
+    option. Never salary, work authorization or self-identification: those
+    are asked when no option fits."""
+    return source.startswith("facts:") and not source.startswith(
+        ("facts:salary", "facts:work_authorization", "facts:eeo")
+    )
+
+
 def _finalize(q: Question, order: int, answer: Any, source: str, detail: str = "") -> AnswerItem:
     """Fit the answer to the question's options; an answer that fits none is asked."""
     if answer in (RESUME,) or not q["options"]:
@@ -123,6 +133,10 @@ def _finalize(q: Question, order: int, answer: Any, source: str, detail: str = "
         return _item(q, order, "ok", answer, source, detail)
     wanted = answer if isinstance(answer, list) else [answer]
     matched = [match_option(q["options"], str(a)) for a in wanted]
+    if any(m is None for m in matched) and _plain_fact(source):
+        matched = [
+            m or other_option(q["options"], str(a)) for m, a in zip(matched, wanted, strict=True)
+        ]
     if any(m is None for m in matched):
         if answer == DECLINE:
             return _not_answered(

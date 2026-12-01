@@ -10,7 +10,9 @@ jh/apply.py: resolve_label, _pay_answer, _legal_fact, match_label; jh/skills.py)
   None                     — no rule applies: try the bank, then the LLM.
 
 Never guesses: an empty fact, an unknown jurisdiction, an unknown currency or
-an answer that fits none of the options is Ask, not a best effort.
+an answer that fits none of the options is Ask, not a best effort. One
+exception, for plain facts only: a value no option names takes the form's own
+"Other" option (`other_option`): Kochi, offered "Bengaluru" or "Other".
 """
 
 from __future__ import annotations
@@ -70,7 +72,8 @@ IDENTITY_RULES: list[tuple[str, str]] = [
     (r"^preferred\s*(first\s*)?name", "preferred_name"),
     (r"^(legal\s*)?first\s*name", "first_name"),
     (r"^(legal\s*)?last\s*name|^surname", "last_name"),
-    (r"^full\s*name|^(your\s+)?name$", "full_name"),
+    (r"^full\s*name|^(your\s+)?name$|^(?:full\s+)?legal\s+(?:full\s+)?name\b|"
+     r"^name\s+first\s+(?:and\s+)?last", "full_name"),
     (r"^e\s?mail", "email"),
     (r"phone|mobile\s*(number|no)", "phone"),
     (r"linkedin", "linkedin"),
@@ -131,7 +134,13 @@ def _pay(label: str, n: str, facts: Facts, job: dict, cfg: GateConfig) -> Outcom
     jurisdiction or a currency mismatch asks you; never converts or falls back."""
     s = facts.salary
     current = bool(re.search(r"\b(current|present|existing|last drawn)\b", n))
-    expected = bool(re.search(r"\b(expect\w*|desired|requirement|requirements|range|asking)\b", n))
+    expected = bool(
+        re.search(
+            r"\b(expect\w*|desired|requirement|requirements|range|asking|minimum)\b|"
+            r"\bto\s+consider\b|\blooking\s+for\b|\b(?:would|willing\s+to)\s+accept\b",
+            n,
+        )
+    )
     if current == expected:
         return Ask("salary question: cannot tell current from expected", category="salary")
     asked = _currency_codes(label)
@@ -443,6 +452,8 @@ def resolve(
             )
             if key == "preferred_name" and not value:
                 value = facts.identity.first_name
+            if key == "full_name" and not value:
+                value = f"{facts.identity.first_name} {facts.identity.last_name}".strip()
             return (
                 Resolved(value, f"facts:identity.{key}")
                 if value
@@ -509,16 +520,67 @@ _CONSENT_WORDS = re.compile(
 )
 # Real forms glue units to numbers: "0-3yrs", "13yrs+", "15 Days - 30 days", "90days+".
 _NUM = r"(\d+(?:\.\d+)?)"
-_UNIT = r"\s*(?:years?|yrs?|days?|months?|weeks?)?"
+_UNIT = r"\s*(?:years?|yrs?|days?|months?|weeks?|lpa|lakhs?|lacs?)?"
 _RANGE = re.compile(rf"^\s*{_NUM}{_UNIT}\s*(?:-|–|to)\s*{_NUM}(?![\d.])")
 _OPEN_UP = re.compile(
     rf"^\s*(?:(?:more|greater)\s+than\s+{_NUM}|{_NUM}{_UNIT}\s*(?:\+|or\s+more|and\s+above|plus))"
 )
 _OPEN_DOWN = re.compile(rf"^\s*(?:less\s+than|under|below|fewer\s+than)\s+{_NUM}")
+_LAKH = 100_000
+_IN_LAKHS = re.compile(r"\blpa\b|\blakhs?\b|\blacs?\b")
+_FOREIGN_MONEY = re.compile(r"\b(?:usd|eur|gbp|cad|aud|sgd|aed|chf|jpy)\b|[$€£]")
+# The same city under two names is compared as one ("Bangalore" is "Bengaluru").
+CITY_ALIASES = {"bangalore": "bengaluru", "gurgaon": "gurugram", "bombay": "mumbai",
+                "madras": "chennai", "calcutta": "kolkata", "trivandrum": "thiruvananthapuram",
+                "cochin": "kochi", "mysore": "mysuru"}  # fmt: skip
+_CITY_RE = re.compile(r"\b(" + "|".join(CITY_ALIASES) + r")\b")
+_OTHER = re.compile(
+    r"^(?:any\s+)?others?(?:\s+(?:city|cities|location|locations|country|countries|state|"
+    r"states|place|places))?(?:\s+please\s+specify|\s+specify)?$"
+)
 OPTION_ALIASES: dict[str, set[str]] = {
     "india": {"91", "india 91", "91 india", "in", "ind"},
     "united states": {"us", "usa", "united states of america"},
 }
+
+
+def _city(n: str) -> str:
+    """A normalised label with each city under one name."""
+    return _CITY_RE.sub(lambda m: CITY_ALIASES[m.group(1)], n)
+
+
+def _lakhs(text: str) -> float | None:
+    """An Indian salary in lakhs, for options in LPA: "18 LPA" -> 18,
+    "1800000" or "INR 18,00,000" -> 18. Another currency: None (asked)."""
+    if _FOREIGN_MONEY.search(text):
+        return None
+    m = re.search(_NUM, text.replace(",", ""))
+    if not m:
+        return None
+    x = float(m.group(1))
+    if _IN_LAKHS.search(text) or x < 1_000:  # already in lakhs ("18", "18 LPA")
+        return x
+    # LEARN: a lakh is 100,000 rupees; LPA = lakhs per annum. A figure of a
+    # lakh or more is rupees; between 1,000 and a lakh it is neither: asked.
+    return x / _LAKH if x >= _LAKH else None
+
+
+def other_option(options: list[str], want: str) -> str | None:
+    """The form's own "Other" option for a plain fact no option names, or None.
+
+    Only for a definite text value: never a number (ranges decide those), never
+    yes/no, and only when no option shares its first word (a near-miss such as
+    "Kochi (Infopark)" is asked, not "Other").
+    """
+    w = _city(norm_label(want))
+    if not w or w in ("yes", "no") or want in (DECLINE, CONSENT) or re.search(r"\d", w):
+        return None
+    first = w.split()[0]
+    named = [o for o in options if not _OTHER.match(norm_label(o))]
+    if any(first in _city(norm_label(o)).split() for o in named):
+        return None
+    others = [o for o in options if _OTHER.match(norm_label(o))]
+    return others[0] if len(others) == 1 else None
 
 
 def _range_option(options: list[str], want: str) -> str | None:
@@ -531,10 +593,15 @@ def _range_option(options: list[str], want: str) -> str | None:
     have at least that. Any other overlap is ambiguous: asked.
     """
     text = str(want).lower()
-    m = re.match(rf"^\s*(?:within\s+)?{_NUM}", text)
-    if not m:
-        return None
-    x = float(m.group(1))
+    if any(_IN_LAKHS.search((o or "").lower()) for o in options):
+        x = _lakhs(text)
+        if x is None:
+            return None
+    else:
+        m = re.match(rf"^\s*(?:within\s+)?{_NUM}", text)
+        if not m:
+            return None
+        x = float(m.group(1))
     hits: list[tuple[str, float, float]] = []  # (option, low, high)
     for o in options:
         s = (o or "").lower()
@@ -546,6 +613,12 @@ def _range_option(options: list[str], want: str) -> str | None:
                 hits.append((o, lo, float("inf")))
         elif (r := _OPEN_DOWN.match(s)) and x < float(r.group(1)):
             hits.append((o, float("-inf"), float(r.group(1))))
+    # Open bounds that all point one way ("more than 8 LPA", "more than 15 LPA",
+    # "More than 26 LPA") are all true: the tightest one is the answer.
+    if len(hits) > 1 and all(h[2] == float("inf") for h in hits):
+        return max(hits, key=lambda h: h[1])[0]
+    if len(hits) > 1 and all(h[1] == float("-inf") for h in hits):
+        return min(hits, key=lambda h: h[2])[0]
     if len(hits) == 2:
         edge = 2 if re.search(r"\bdays?\b", text) else 1  # wait: range ends at x
         hits = [h for h in hits if h[edge] == x]
@@ -557,7 +630,7 @@ def match_option(options: list[str], want: str) -> str | None:
     else a whole-word prefix on either side, unique only; else a declared alias;
     else a number inside a range option. Never a substring: "No" must not match
     "Yes - I will need sponsorship now"."""
-    w = norm_label(want)
+    w = _city(norm_label(want))
     if want == DECLINE or not w:
         hits = [o for o in options if any(d in (o or "").lower() for d in DECLINE_WORDS)]
         return hits[0] if len(hits) == 1 else None
@@ -569,7 +642,7 @@ def match_option(options: list[str], want: str) -> str | None:
         ]  # fmt: skip
         return hits[0] if len(hits) == 1 else None
     for o in options:
-        if norm_label(o) == w:
+        if _city(norm_label(o)) == w:
             return o
     # Fixed in the port: the prefix rule below let "5" pick "5-10 years" when
     # "0-5 years" also holds 5. A number is matched by the range logic only.
@@ -580,7 +653,7 @@ def match_option(options: list[str], want: str) -> str | None:
         else [
             o
             for o in options
-            if (n := norm_label(o)) and (n.startswith(w + " ") or w.startswith(n + " "))
+            if (n := _city(norm_label(o))) and (n.startswith(w + " ") or w.startswith(n + " "))
         ]
     )
     if len(hits) == 1:

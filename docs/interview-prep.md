@@ -9,7 +9,7 @@ change.
 **How to practise:** read a question, answer it out loud, then open the answer.
 
 Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
-[Numbers](#numbers-to-remember) · [Stories](#five-stories) ·
+[Numbers](#numbers-to-remember) · [Stories](#six-stories) ·
 [Questions](#questions-and-answers) · [Built vs planned](#built-vs-planned) ·
 [Before the interview](#before-the-interview)
 
@@ -134,7 +134,11 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > day's caps, never submits, and records what waits for me. A **local web
 > console** answers every pause through the same functions as the CLI; if
 > the daily run is busy with that application, my decision is queued, except
-> a live approval, which must happen while I'm watching.
+> a live approval, which must happen while I'm watching. Its overview shows
+> what was applied and what wasn't, counted by job, and any job has an Apply
+> button that prepares an application and stops at my approval. It's plain
+> server-rendered pages with no front-end framework, locked down by a
+> Content-Security-Policy.
 
 ---
 
@@ -231,7 +235,9 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **4 of 5** | Greenhouse security codes read from my Gmail and typed in by jobhunt; the first I typed by hand, and it exposed a bug (the company was named only in the subject) |
 | **119 → 63 + 56** | first run of the tracker on my real inbox: emails fetched, dropped by rules without downloading their bodies, sorted by the LLM |
 | **4** | companies' thank-you mails the tracker later tied to their applications, by code |
-| **423 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
+| **20 → 10** | application attempts vs jobs on the first live day: why the dashboard counts by job (a job's latest attempt) and the Applications page by attempt |
+| **0** | inline scripts, styles or event handlers in the console's pages: one local stylesheet and one script, enforced by its CSP and a test |
+| **444 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -245,7 +251,7 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 
 ---
 
-## Five stories
+## Six stories
 
 For "tell me about a hard bug", "a time you measured before optimising", "how
 do you work with LLMs" and "a time a test caught something". Each one really
@@ -349,6 +355,24 @@ happened in this project.
 - **Lesson.** A fixture is only as good as what you observed. Run against
   the real thing early, keep a snapshot of every failure, and feed what you
   learn back into the fixture.
+
+### 6. The security header that broke every button
+
+- **Situation.** I redesigned the console and hardened it: a
+  Content-Security-Policy, and `Referrer-Policy: no-referrer` so the job sites
+  it links to learn nothing about it. Every test passed.
+- **Problem.** In a real browser, every button (Apply, Approve, Save answers)
+  answered "a form from another site", the console's own anti-forgery error.
+- **What I found.** Under `no-referrer`, Chrome sends `Origin: null` with a
+  form post. My forgery check refuses a null origin, correctly, since that's
+  what a sandboxed foreign page sends. One hardening step disabled another.
+  The test client sends no `Origin` header at all, so the tests never saw it.
+- **Result.** `same-origin` instead: our own pages keep their real origin, and
+  outside sites still get nothing. A new test posts the way Chrome does
+  (own origin accepted, `null` refused) and checks the header on every page.
+- **Lesson.** Security controls interact; test them together, and in the
+  client that matters. A test client that doesn't behave like the browser
+  can hide a whole class of bug.
 
 ---
 
@@ -747,8 +771,42 @@ never coming from a queue. One user on one machine with SQLite is a small
 FastAPI app over the same functions as the CLI. It listens on 127.0.0.1 only,
 checks the Host header (DNS rebinding) and a per-process form token (CSRF),
 and escapes everything, because job titles and mail subjects come from the internet.
+Since the redesign, a Content-Security-Policy allows only the console's own
+script and stylesheet, so even a title that slipped past escaping couldn't run.
 
-- **In the code:** `web/app.py`, ADR-040.
+- **In the code:** `web/app.py`, ADR-040, ADR-044.
+</details>
+
+<details><summary><b>How did you build a dashboard without a front-end framework?</b></summary>
+
+Server-rendered Jinja2 pages, one hand-written stylesheet and one small script,
+all served by the console itself: no build step, no CDN. A store method returns
+raw counts in one read; a small view model (`web/view.py`) turns them into what
+the page draws, so templates only loop and print and the arithmetic has unit
+tests. Charts are SVG computed on the server: a ring whose circumference is 100
+makes each segment's `stroke-dasharray` its percentage, and funnel bars are
+log-scaled so 21,000 postings and 6 sent fit one axis. Every form works with the
+script off; the script only adds filters, search, relative times and the
+tracker's live log.
+
+- **Likely follow-up:** "Why not React?" One user, a handful of pages, and a
+  page that can approve a live submit: hundreds of packages and an API layer
+  would add risk and no capability I need.
+- **In the code:** `web/view.py`, `web/static/`, `web/templates/_ui.html`, ADR-044.
+</details>
+
+<details><summary><b>An Apply button that starts a graph: how is that safe?</b></summary>
+
+The button posts to `/job/start`, which creates the applications row first (so
+the page can show the new `#id` at once) and runs the thread in a background
+task until its first `interrupt()`. It never sends: a live attempt stops at the
+approval, where sending still needs "send it", the company's name and the
+`[submit]` switch. A job already sent is refused, a job with an attempt in
+progress opens that one, and the form token and Origin check apply as for every
+other button.
+
+- **In the code:** `web/app.py` (`start_job`), `apply/driver.py`
+  (`open_attempt`, `run_attempt`), `ApplicationStore.job_status`.
 </details>
 
 <details><summary><b>Why isn't the browser page in graph state?</b></summary>
@@ -1152,6 +1210,9 @@ that the map step has a side effect, which is why the write is idempotent.
   answers still match, and I see every label in the approval.
 - Skill years fall back to total experience when a skill is on my profile,
   unless I list them per skill.
+- The console's charts are plain SVG (hover titles, no zoom), it's dark only,
+  and its Apply button ignores the daily caps, like `jobhunt apply <id>`: the
+  caps limit what runs unattended, not what I start myself.
 </details>
 
 <details><summary><b>How would you scale this to many users or a million postings?</b></summary>
@@ -1194,6 +1255,7 @@ steps, not as done.
 | M9 | Daily run (steps, caps, status, toast, Windows task) and a local web console (every pause, queued decisions, SSE) | built; daily run and console used on real data (the Windows task not installed yet) |
 | M10 | Evaluations (fit, answers, mail) on LangSmith's evaluator API, portfolio README, system diagram | built; run locally with real models (LangSmith upload needs a key) |
 | Going live | Forms filled in my own automation Chrome (ADR-043), confirmation by the company's thank-you mail, fixes from the first live day | built |
+| Console redesign | Applied-vs-not dashboard, a not-applied list, Apply buttons, one-line explanations, local CSS/JS with a CSP (ADR-044) | built; used on real data |
 
 ---
 
@@ -1209,6 +1271,8 @@ steps, not as done.
 - `uv run jobhunt apply <greenhouse id>`, then `review 1 --open`: explain one field's read-back
 - `uv run jobhunt apply <lever id>`: explain where its questions came from
 - `uv run pytest tests/test_form_agent.py`: explain what the "obey" test proves
+- `uv run jobhunt console --open`: walk the Overview, say why it counts by job,
+  and open the browser's developer tools to show the CSP header
 - `uv run langgraph dev` and watch a graph in Studio
 - `uv run pytest`, and know what two of the graph tests prove
 

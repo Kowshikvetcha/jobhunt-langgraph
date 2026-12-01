@@ -35,6 +35,17 @@ OTP_ARRIVAL_SLACK_S = 5
 OTP_ANCHOR = re.compile(r"(?:security|verification)\s+code", re.I)
 OTP_QUERY = 'subject:("security code" OR "verification code") newer_than:1d'
 OTP_ANCHOR_WINDOW = 80
+# An ATS's receipt for an application ("Thank you for applying to Capco").
+RECEIPT_QUERY = (
+    'subject:("thank you for applying" OR "thanks for applying" OR "application received" '
+    'OR "received your application" OR "application was submitted" OR '
+    '"application submitted") newer_than:1d'
+)
+_RECEIPT = re.compile(
+    r"thank(?:s| you) for (?:applying|your application)|application (?:received|was submitted|"
+    r"submitted)|received your application",
+    re.I,
+)
 _OTP_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])([A-Z0-9]{8})(?![A-Za-z0-9])")
 
 
@@ -118,6 +129,11 @@ def otp_from_message(text: str, company: str = "", subject: str = "") -> list[st
             if c not in out:
                 out.append(c)
     return out
+
+
+def is_receipt(subject: str, body: str, company: str) -> bool:
+    """A "thank you for applying" mail from this company (named in subject or body)."""
+    return bool(_RECEIPT.search(subject or "")) and mentions_company(f"{subject}\n{body}", company)
 
 
 def _parts(payload: dict[str, Any]) -> list[tuple[str, str]]:
@@ -233,6 +249,22 @@ class GmailReader:
         if not (profile or {}).get("emailAddress"):
             return False, "Gmail returned no address"
         return True, "Gmail readable"
+
+    def receipt(self, since_epoch: float, company: str) -> str | None:
+        """The subject of a "thank you for applying" mail from `company` received
+        since the click; None if none has arrived yet."""
+        gmail = self._service()
+        found = gmail.users().messages().list(userId="me", q=RECEIPT_QUERY,
+                                              maxResults=10).execute()  # fmt: skip
+        for m in found.get("messages", []):
+            full = gmail.users().messages().get(userId="me", id=m["id"], format="full").execute()
+            if int(full.get("internalDate", "0")) // 1000 < since_epoch - OTP_ARRIVAL_SLACK_S:
+                continue
+            payload = full.get("payload", {})
+            subject = _header(payload, "Subject")
+            if is_receipt(subject, message_text(payload) or full.get("snippet", ""), company):
+                return subject
+        return None
 
     def security_code(self, since_epoch: float, company: str, used: set[str]) -> str | None:
         """Newest unused code mailed since the click; None if none has arrived yet."""

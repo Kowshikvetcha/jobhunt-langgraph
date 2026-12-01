@@ -187,8 +187,13 @@ class SubmitSettings(BaseModel):
     max_open_blockers: int = Field(2, ge=0)
     # Refuse to submit when Gmail cannot be read (a security code may be emailed).
     require_gmail: bool = True
-    confirm_timeout_seconds: float = Field(20.0, gt=0)
+    confirm_timeout_seconds: float = Field(45.0, gt=0)
     otp_timeout_seconds: float = Field(480.0, gt=0)
+    # after an emailed code is entered, the form takes longer to finish
+    after_code_timeout_seconds: float = Field(60.0, gt=0)
+    # no confirmation page: look this long for the ATS's "thank you for
+    # applying" mail (received after the click, naming the company); 0 = never
+    receipt_timeout_seconds: float = Field(120.0, ge=0)
     otp_poll_seconds: float = Field(8.0, gt=0)
     # A 'started' attempt older than this never clicked (the click is recorded
     # first): it is closed as not_sent so the job can be tried again.

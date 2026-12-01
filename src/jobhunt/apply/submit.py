@@ -219,8 +219,9 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
                 if code:
                     await asyncio.to_thread(attempts.record_otp, code, aid)
                     await ch.enter_code(page, code)
+                    # seen live: 20 s after the code, the button was still spinning
                     seen, text = await ch.wait_outcome(
-                        page, settings.submit.confirm_timeout_seconds
+                        page, settings.submit.after_code_timeout_seconds
                     )
                 else:
                     notes.append("no security code arrived in time")
@@ -237,6 +238,20 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
         except Exception:
             shot = None
         final_url = page.url
+    # LEARN: no thank-you page is not "not sent". Every live Greenhouse submit
+    # so far was confirmed by a "Thank you for applying to <company>" mail
+    # 20-80 s after the click, after the page wait had given up. Look for that
+    # mail (the browser is closed by now) before asking you. Never when the
+    # emailed code was not entered: then the form cannot have gone through
+    # from here, and a receipt would come from somewhere else.
+    if (
+        status != "confirmed"
+        and "no security code arrived in time" not in notes
+        and (subject := await _wait_for_receipt(services, clicked_at, job["company"]))
+    ):
+        status, text = "confirmed", text or subject
+        notes = [n for n in notes if n != "no confirmation seen"]
+        notes.append(f"confirmed by the company's email: {subject[:120]}")
     await asyncio.to_thread(
         attempts.finish, aid, status, confirmation_url=final_url,
         confirmation_text=text[-1000:], otp=code, detail="; ".join(notes) or None,
@@ -402,6 +417,24 @@ async def _wait_for_code(services: Any, since: float, company: str) -> str | Non
             return code
         await asyncio.sleep(cfg.otp_poll_seconds)
     return None
+
+
+async def _wait_for_receipt(services: Any, since: float, company: str) -> str | None:
+    cfg = services.settings.submit
+    reader = getattr(services, "gmail", None)
+    if reader is None or not hasattr(reader, "receipt") or cfg.receipt_timeout_seconds <= 0:
+        return None
+    deadline = time.monotonic() + cfg.receipt_timeout_seconds
+    while True:
+        try:
+            subject = await asyncio.to_thread(reader.receipt, since, company)
+        except Exception:
+            return None  # Gmail trouble: you are asked, as before
+        if subject:
+            return subject
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(cfg.otp_poll_seconds)
 
 
 def route_after_submit(

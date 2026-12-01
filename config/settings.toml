@@ -143,8 +143,10 @@ submit_headless = false       # live submits (launch mode) run in a VISIBLE wind
 enabled = false
 max_open_blockers = 2         # unresolved "did it go through?" attempts before submitting stops
 require_gmail = true          # a security code may be emailed after the click
-confirm_timeout_seconds = 20  # wait this long for the "thank you" page
+confirm_timeout_seconds = 45  # wait this long for the "thank you" page (Workable took longer than 20 s)
 otp_timeout_seconds = 480     # and this long for an emailed security code
+after_code_timeout_seconds = 60  # after entering the code: the form takes longer to finish
+receipt_timeout_seconds = 120  # no thank-you page: wait this long for the "thank you for applying" mail
 otp_poll_seconds = 8
 stale_started_minutes = 30    # a started attempt older than this never clicked
 

@@ -193,6 +193,15 @@ closed: a wrong assumption shows up as a question, not as a duplicate.
 
 ## Gotchas we hit
 
+- **"No confirmation seen" on every live submit, though all went through.**
+  After an emailed code, Greenhouse's button was still spinning when the 20 s
+  page wait ended; Workable's read "Submitting…". The ATS's own "Thank you for
+  applying to <company>" mail came 20-80 s after the click. Now: 60 s after a
+  code, 45 s otherwise, then the receipt mail (after the click, naming the
+  company) confirms it; only then are you asked. Not when the code never
+  arrived: that run cannot have finished the form, so a receipt would be for
+  an application finished elsewhere (the first live submit, finished by hand).
+
 - **The first live code was turned away.** Greenhouse's mail "Security code
   for your application to Capco" names the company only in its SUBJECT; the
   body says "Copy and paste this code into the security code field on your

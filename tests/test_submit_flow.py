@@ -38,8 +38,14 @@ PDF = b"%PDF-1.4 the tailored resume"
 
 
 class FakeGmail:
-    def __init__(self, codes: list[str | None] | None = None, healthy: bool = True) -> None:
+    def __init__(self, codes: list[str | None] | None = None, healthy: bool = True,
+                 receipts: list[str | None] | None = None) -> None:  # fmt: skip
         self.codes, self.healthy, self.calls = list(codes or []), healthy, 0
+        self.receipts, self.receipt_calls = list(receipts or []), 0
+
+    def receipt(self, since: float, company: str) -> str | None:
+        self.receipt_calls += 1
+        return self.receipts.pop(0) if self.receipts else None
 
     def health(self) -> tuple[bool, str]:
         return (self.healthy, "fake Gmail" if self.healthy else "Gmail check failed: token expired")
@@ -57,6 +63,8 @@ def services(home, make_services, monkeypatch):
     s.settings.submit.enabled = True
     s.settings.submit.confirm_timeout_seconds = 2
     s.settings.submit.otp_poll_seconds = 0.05
+    s.settings.submit.after_code_timeout_seconds = 2
+    s.settings.submit.receipt_timeout_seconds = 0.3
     s.gmail = FakeGmail()
     s.browser = FixtureBrowser({"job-boards.greenhouse.io": form_html(submit_mode="confirm")})
     s.jobs.upsert_postings(
@@ -157,6 +165,33 @@ async def test_no_confirmation_asks_you_and_records_your_answer(services):
     assert (done["stage"], done["outcome"]) == ("done", "not_sent")
     assert services.attempts.get(attempt["id"])["status"] == "not_sent"
     assert services.browser.submits == [0, 1]  # clicked once; asked, never clicked again
+
+
+async def test_the_companys_thank_you_mail_confirms_a_silent_page(services):
+    # seen live: the page was still spinning when the wait ended; the
+    # "Thank you for applying" mail came 20-80 s after the click
+    services.browser.routes = {"job-boards.greenhouse.io": form_html(submit_mode="silent")}
+    services.gmail = FakeGmail(receipts=[None, "Thank you for applying to Acme"])
+    app = await to_approval(services)
+    done, _ = await approve(services, app)
+
+    assert done["outcome"] == "submitted"
+    [attempt] = services.attempts.listing()
+    assert attempt["status"] == "confirmed" and "email" in attempt["detail"]
+    assert services.browser.submits == [0, 1] and services.gmail.receipt_calls == 2
+
+
+async def test_no_code_entered_means_no_receipt_counts(services):
+    # the code never arrived: this run cannot have finished the form, so a
+    # receipt (from an application finished elsewhere) is not taken as proof
+    services.browser.routes = {"job-boards.greenhouse.io": form_html(submit_mode="otp")}
+    services.settings.submit.otp_timeout_seconds = 0.2
+    services.gmail = FakeGmail(codes=[], receipts=["Thank you for applying to Acme"])
+    app = await to_approval(services)
+    done, _ = await approve(services, app)
+
+    assert (done["stage"], done["waiting_kind"]) == ("waiting", "check_sent")
+    assert services.gmail.receipt_calls == 0
 
 
 async def test_a_recorded_click_is_never_repeated(services):

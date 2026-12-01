@@ -16,7 +16,7 @@ from jobhunt.core.attempts import (
     normalize_title,
 )
 from jobhunt.core.db import open_domain_db
-from jobhunt.core.gmail import mentions_company, message_text, otp_from_message
+from jobhunt.core.gmail import is_receipt, mentions_company, message_text, otp_from_message
 
 
 @pytest.fixture
@@ -208,6 +208,22 @@ def gmail_with(tmp_path, *mails):
     ])  # fmt: skip
     reader._local.service = api
     return reader, api
+
+
+def test_the_reader_finds_the_companys_thank_you_mail(tmp_path):
+    click = 1_764_580_244.0
+    body = "Hi Jane, thank you for your interest. We have received your application."
+    reader, api = gmail_with(
+        tmp_path,
+        ("Thank you for applying to Other Co", body, click + 30),  # another employer
+        ("Thank you for applying to Acme", body, click - 3600),  # an earlier application
+        ("Thank you for applying to Acme", body, click + 40),
+    )
+    assert reader.receipt(click, "Acme") == "Thank you for applying to Acme"
+    assert "thank you for applying" in api.queries[0]
+    later, _ = gmail_with(tmp_path, ("Thank you for applying to Acme", body, click - 3600))
+    assert later.receipt(click, "Acme") is None  # only mail after the click counts
+    assert not is_receipt("Your weekly job alert", "Acme is hiring", "Acme")
 
 
 def test_the_reader_finds_greenhouse_code_named_in_the_subject(tmp_path):

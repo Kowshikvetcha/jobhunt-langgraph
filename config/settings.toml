@@ -149,8 +149,9 @@ otp_poll_seconds = 8
 stale_started_minutes = 30    # a started attempt older than this never clicked
 
 [gmail]
-# An authorized-user OAuth token file (gmail.readonly is enough), e.g. in
-# data/preferences.toml: token_path = 'C:/Users/you/AppData/Local/some-app/google_token.json'
+# An authorized-user OAuth token file (gmail.readonly is enough). Create one with
+# `jobhunt gmail-login` (docs/gmail-setup.md): it saves data/gmail_token.json and
+# sets this in data/preferences.toml. A relative path is from the project root.
 token_path = ""
 
 [tracker]

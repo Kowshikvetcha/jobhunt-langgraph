@@ -139,6 +139,7 @@ uv run jobhunt approve 1                 # or: reject 1 --note "why"
 uv run jobhunt apply <job id> --live     # a LIVE attempt (M6b); approve it with --submit
 uv run jobhunt attempts                  # live submit attempts; `sent <#> confirmed|not_sent`
 uv run jobhunt done 2 applied            # you applied by hand to a form nothing here fills (M6c)
+uv run jobhunt gmail-login               # once: a read-only Gmail token (docs/gmail-setup.md)
 uv run jobhunt track                     # replies about your applications, from Gmail (M8)
 uv run jobhunt mail list --unmatched     # mail it could not tie to a job; `mail link <mail> <job>`
 uv run jobhunt progress                  # where each job you applied to stands

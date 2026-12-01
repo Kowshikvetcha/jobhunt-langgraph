@@ -1,6 +1,7 @@
 """Reading Gmail: a health check before live submits, Greenhouse's emailed
 security code after the click (ported from jh/apply.py and jh/safety.py), and
-the tracker's reads (M8: new message ids, their headers, a body on request).
+the tracker's reads (M8: new message ids, their headers, a body on request),
+and `login()`, which creates the read-only token they all use.
 
 Some Greenhouse boards answer a submit with "enter the 8-character security
 code we emailed you". The code is read from your mailbox, never guessed:
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import html
+import json
 import re
 import threading
 from pathlib import Path
@@ -33,8 +35,58 @@ OTP_ANCHOR_WINDOW = 80
 _OTP_CANDIDATE = re.compile(r"(?<![A-Za-z0-9])([A-Z0-9]{8})(?![A-Za-z0-9])")
 
 
+READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+LOGIN_TIMEOUT_S = 300
+
+
 class GmailUnavailable(RuntimeError):
     """No token configured, or the token cannot be read."""
+
+
+def login(client_file: Path, token_file: Path, *, open_browser: bool = True) -> dict[str, Any]:
+    """One consent in your browser -> a gmail.readonly token file.
+
+    `client_file` is the OAuth client you created in Google Cloud (type
+    "Desktop app"). Returns {"scopes": [...], "refresh": bool}.
+    """
+    if not client_file.exists():
+        raise GmailUnavailable(
+            f"no OAuth client file at {client_file}: create a 'Desktop app' OAuth client "
+            "in Google Cloud and save its JSON there (see docs/gmail-setup.md)"
+        )
+    try:
+        kind = next(iter(json.loads(client_file.read_text(encoding="utf-8"))), "")
+    except (ValueError, OSError) as exc:
+        raise GmailUnavailable(f"cannot read {client_file}: {exc}") from exc
+    if kind != "installed":
+        raise GmailUnavailable(
+            f"{client_file.name} is a '{kind or 'unknown'}' client; create one of type "
+            "'Desktop app' (a web client needs a registered redirect address)"
+        )
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_file), scopes=[READONLY_SCOPE])
+    # LEARN: the "installed app" flow. A one-off web server on 127.0.0.1 (a
+    # free port) waits for Google to redirect your browser back with a code;
+    # the code is swapped for tokens, with PKCE so an intercepted code is
+    # useless. access_type=offline (the default) asks for a REFRESH token,
+    # the long-lived part; prompt=consent asks for one again even if you
+    # consented before. Only gmail.readonly is requested: this token can read
+    # mail and nothing else (no send, no delete, no labels).
+    creds = flow.run_local_server(
+        port=0,
+        open_browser=open_browser,
+        prompt="consent",
+        timeout_seconds=LOGIN_TIMEOUT_S,
+        authorization_prompt_message="If no browser opened, open this link: {url}",
+        success_message="jobhunt can now read your Gmail (read-only). You can close this tab.",
+    )
+    scopes = sorted(creds.scopes or [])
+    if READONLY_SCOPE not in scopes:
+        raise GmailUnavailable(f"Gmail read access was not granted (scopes: {scopes})")
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text(creds.to_json(), encoding="utf-8")
+    return {"scopes": scopes, "refresh": bool(creds.refresh_token)}
 
 
 def mentions_company(text: str, company: str) -> bool:
@@ -166,6 +218,10 @@ class GmailReader:
         try:
             profile = self._service().users().getProfile(userId="me").execute()
         except Exception as exc:
+            if type(exc).__name__ == "RefreshError":
+                # google.auth.exceptions.RefreshError: revoked, or a 7-day
+                # token from a client still in "Testing" (docs/gmail-setup.md)
+                return False, "Gmail token expired or revoked: run `jobhunt gmail-login`"
             return False, f"Gmail check failed: {type(exc).__name__}: {str(exc)[:160]}"
         if not (profile or {}).get("emailAddress"):
             return False, "Gmail returned no address"

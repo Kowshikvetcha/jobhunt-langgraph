@@ -52,6 +52,8 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Target** | The system under test in an evaluation: called with an example's inputs. Here, the production function itself (`assess_case`, `propose_and_check`, `sort_texts`). (M10) |
 | **Evaluator / summary evaluator** | A function scoring one run, `(outputs, reference_outputs) -> score`; a summary evaluator scores a whole run (accuracy, a rate). (M10) |
 | **Experiment** | One run of a target over a dataset with its scores; LangSmith keeps them to compare. `aevaluate(..., upload_results=False)` runs one locally. (M10) |
+| **Installed-app OAuth flow** | How a desktop program gets a Google token: your browser shows the consent page, then redirects to a one-off server on 127.0.0.1 with a code the program swaps for tokens (PKCE protects the code). `jobhunt gmail-login`. |
+| **Refresh token** | The long-lived part of an OAuth grant, used to get short-lived access tokens without asking you again; requested with `access_type=offline`. Expires after 7 days while a Google app is in "Testing". |
 | **False-answer rate** (this repo) | The share of questions answered where the answer is wrong or unsupported: the costly error, measured apart from accuracy. (M10) |
 | **Saturated eval set** | A set every candidate scores 100 % on: still a regression guard, no longer able to tell good from better. (M10) |
 | **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver` on `state/checkpoints.db`). Enables pause/resume, crash recovery and time travel. (M3) |

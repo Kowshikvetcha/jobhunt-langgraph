@@ -28,6 +28,7 @@ dependencies = [
     # --- the web console (M9): templates that escape by default, form posts ---
     "jinja2>=3.1",
     "python-multipart>=0.0.20",
+    "google-auth-oauthlib>=1.2",
 ]
 
 [project.scripts]

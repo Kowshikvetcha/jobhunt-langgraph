@@ -5,6 +5,7 @@ M2: triage, jobs --status, show, eval-triage (M10: eval).
 M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
 M4: answer, answers list/add/delete/import/reindex.  M5: tailor.
 M6: review --open, apply --live, approve --submit, continue --submit, sent, attempts.
+M8: track, mail, progress.  M9: run, console, schedule.  gmail-login.
 """
 
 from __future__ import annotations
@@ -1496,6 +1497,86 @@ def console_cmd(
     # LEARN: no reload and one worker: the M0 spike showed that keeps the
     # Proactor event loop on Windows, which Playwright's browser needs.
     uvicorn.run(create_app(services), host="127.0.0.1", port=p, log_level="warning")
+
+
+def _remember_token_path(prefs: Path, root: Path, token: Path, current: str) -> str:
+    """Point [gmail] token_path at `token` in data/preferences.toml if it is unset.
+
+    Returns what happened: "kept", "added" or "differs" (left for you to edit).
+    """
+    from jobhunt.core.services import gmail_token
+    from jobhunt.core.settings import load_settings
+
+    if current and gmail_token(load_settings(root)).resolve() == token.resolve():
+        return "kept"
+    text = prefs.read_text(encoding="utf-8") if prefs.exists() else ""
+    if current or any(line.strip() == "[gmail]" for line in text.splitlines()):
+        return "differs"
+    try:
+        value = token.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        value = token.resolve().as_posix()
+    # LEARN: appending a whole table keeps every comment in the file; a TOML
+    # library that rewrites the file would be needed to edit one in place.
+    sep = "" if not text or text.endswith("\n") else "\n"
+    prefs.write_text(f'{text}{sep}\n[gmail]\ntoken_path = "{value}"\n', encoding="utf-8")
+    return "added"
+
+
+@app.command("gmail-login")
+def gmail_login(
+    client: Annotated[
+        Path | None,
+        typer.Option(
+            help="The OAuth client JSON you downloaded (Desktop app). "
+            "Default: data/gmail_client.json."
+        ),  # fmt: skip
+    ] = None,
+    token: Annotated[
+        Path | None, typer.Option(help="Where to save the token. Default: data/gmail_token.json.")
+    ] = None,
+    browser: Annotated[
+        bool, typer.Option(help="Open the consent page (--no-browser prints the link).")
+    ] = True,
+) -> None:
+    """Create jobhunt's own Gmail token: read-only, one consent in your browser."""
+    from rich.markup import escape
+
+    from jobhunt.core.gmail import GmailReader, GmailUnavailable, login
+    from jobhunt.core.settings import load_settings
+
+    settings = load_settings()
+    paths = settings.paths
+    client = client or paths.data / "gmail_client.json"
+    token = token or paths.data / "gmail_token.json"
+    console.print(
+        "Google's consent page opens in your browser. Pick the account that gets your "
+        "job mail and allow [b]read[/] access only. Waiting up to 5 minutes...",
+        highlight=False,
+    )
+    try:
+        result = login(client, token, open_browser=browser)
+    except GmailUnavailable as exc:
+        console.print(f"[red]{escape(str(exc))}[/]", highlight=False)
+        raise typer.Exit(1) from exc
+    console.print(f"[green]saved[/] {escape(str(token))}  (scope: gmail.readonly)",
+                  highlight=False)  # fmt: skip
+    if not result["refresh"]:
+        console.print("[yellow]no refresh token came back: the token stops working in an "
+                      "hour.[/] Remove jobhunt's access at myaccount.google.com/permissions "
+                      "and run this again.")  # fmt: skip
+    ok, detail = GmailReader(token).health()
+    console.print(f"{_status(ok)} {escape(detail)}")
+    done = _remember_token_path(paths.data / "preferences.toml", paths.root, token,
+                                settings.gmail.token_path)  # fmt: skip
+    if done == "added":
+        console.print("[green]set[/] \\[gmail] token_path in data/preferences.toml")
+    elif done == "differs":
+        console.print(f"[yellow]\\[gmail] token_path is set elsewhere:[/] change it to "
+                      f"{escape(repr(token.as_posix()))} in data/preferences.toml "
+                      "to use this token.")  # fmt: skip
+    if not ok:
+        raise typer.Exit(1)
 
 
 @app.command()

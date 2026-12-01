@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import functools
 from dataclasses import dataclass
+from pathlib import Path
 
 from jobhunt.core.applications import ApplicationStore
 from jobhunt.core.attempts import AttemptStore
@@ -48,6 +49,13 @@ class Services:
     env: EnvReport | None = None
 
 
+def gmail_token(settings: AppSettings) -> Path:
+    """[gmail] token_path. A relative path is read from the project root, not
+    from wherever the command started (the scheduled task starts elsewhere)."""
+    p = Path(settings.gmail.token_path).expanduser()
+    return p if p.is_absolute() else settings.paths.root / p
+
+
 def build_services() -> Services:
     root = project_root()
     env = activate_project_env(root)  # must run before any provider client is created
@@ -72,7 +80,7 @@ def build_services() -> Services:
         applications=ApplicationStore(open_domain_db(settings.paths.domain_db)),
         browser=BrowserProvider(settings.browser, settings.paths.browser_lock),
         attempts=AttemptStore(open_domain_db(settings.paths.domain_db)),
-        gmail=GmailReader(settings.gmail.token_path) if settings.gmail.token_path else None,
+        gmail=GmailReader(gmail_token(settings)) if settings.gmail.token_path else None,
         mail=MailStore(open_domain_db(settings.paths.domain_db)),
         env=env,
     )

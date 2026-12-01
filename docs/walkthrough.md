@@ -640,6 +640,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | change your master résumé | `data/resume_source.md` (keep the shape of `samples/resume.example.md`) | `jobhunt tailor <job> --no-llm` to see it parsed |
 | allow more or fewer rewrite rounds | `[tailor] max_rounds` in `data/preferences.toml` | `jobhunt tailor <job>` |
 | add a rule the tailor checks | `tailor/checks.py` `_content_checks` / `check_draft` | a case in `tests/test_tailor_rules.py` |
+| connect Gmail (read-only) | an OAuth client in Google Cloud, then `jobhunt gmail-login` ([gmail-setup.md](gmail-setup.md)) | `jobhunt doctor` |
 | allow live submits | `[submit] enabled = true` and `[gmail] token_path` in `data/preferences.toml` | `jobhunt doctor` |
 | answer an unconfirmed submit | `jobhunt sent <#> confirmed` or `not_sent` | `jobhunt attempts` |
 | watch the browser fill a form | `[browser] headless = false` in `data/preferences.toml` | `jobhunt apply <job>` |

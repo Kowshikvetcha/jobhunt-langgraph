@@ -17,6 +17,7 @@ would each pause separately; collecting everything first and asking ONCE in
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import functools
 from typing import Any, Literal
 
@@ -24,6 +25,8 @@ from langgraph.runtime import Runtime
 from langgraph.types import Send, interrupt
 
 from jobhunt.answers import bank
+from jobhunt.answers.dates import HINT as DATE_HINT
+from jobhunt.answers.dates import to_date
 from jobhunt.answers.facts import Facts, load_facts
 from jobhunt.answers.prompts import AnswerCheck, Proposal, check_messages, propose_messages
 from jobhunt.answers.questions import Question, fetch_questions
@@ -127,6 +130,8 @@ def _plain_fact(source: str) -> bool:
 
 def _finalize(q: Question, order: int, answer: Any, source: str, detail: str = "") -> AnswerItem:
     """Fit the answer to the question's options; an answer that fits none is asked."""
+    if q["kind"] == "date" and to_date(str(answer), dt.date.today()) is None:
+        return _not_answered(q, order, f"'{answer}' ({source}) is not a date: {DATE_HINT}")
     if answer in (RESUME,) or not q["options"]:
         if answer == CONSENT:
             answer = "Yes"
@@ -245,6 +250,9 @@ def _validate(asks: list[AnswerItem], given: dict[str, Any]) -> tuple[dict[str, 
         value = given.get(item["id"])
         if value in (None, "", []):
             errors.append(f"{item['label']}: an answer is required")
+            continue
+        if item["kind"] == "date" and to_date(str(value), dt.date.today()) is None:
+            errors.append(f"{item['label']}: '{value}' is not a date: {DATE_HINT}")
             continue
         if item["options"]:
             values = value if isinstance(value, list) else [value]

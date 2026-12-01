@@ -122,6 +122,62 @@ async def test_the_filler_writes_the_plan_by_key_and_reads_everything_back(plan)
     assert untouched == ""  # not in the plan: never typed into
 
 
+# Workable, seen live: a date picker that only keeps MM/DD/YYYY, and a file
+# input whose id ends in a random tail that is new after the upload re-renders it
+WORKABLE_LIKE = """
+<div><span id="avail_label">Date Available</span>
+  <div class="react-datepicker-wrapper"><div class="react-datepicker__input-container">
+    <input type="text" name="CA_11634" aria-labelledby="avail_label" placeholder="MM/DD/YYYY"
+           inputmode="tel" required></div></div></div>
+<div id="cvbox"><label for="input_files_input_KuXgZYPFNBcKYNJt">Resume</label>
+  <input type="file" id="input_files_input_KuXgZYPFNBcKYNJt" required></div>
+<script>
+  // a masked date picker: keys one at a time only (a value set in one go, as
+  // fill() does, is dropped), and only what parses in its format is kept
+  const d = document.querySelector('[name=CA_11634]'); let prev = '';
+  d.addEventListener('input', () => {
+    if (d.value.length - prev.length > 1) d.value = prev;
+    prev = d.value;
+  });
+  d.addEventListener('change', e => {
+    if (!/^\\d{2}\\/\\d{2}\\/\\d{4}$/.test(e.target.value)) e.target.value = '';
+  });
+  document.getElementById('cvbox').addEventListener('change', e => {
+    const name = e.target.files[0].name;
+    document.getElementById('cvbox').innerHTML =
+      '<label for="input_files_input_uPzORIoZKSXICVmP">Resume</label>' +
+      '<input type="file" id="input_files_input_uPzORIoZKSXICVmP" required>' +
+      '<span class="uploaded">' + name + '</span>';
+  });
+</script>
+"""
+
+
+async def test_a_date_picker_and_a_rerendered_upload_on_a_workable_like_form(plan, resume):
+    import datetime as dt
+
+    browser = FixtureBrowser({"jobs.lever.co": form(WORKABLE_LIKE)})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, URL, ALLOWED)
+    read = {f["key"]: f for f in reading["fields"]}
+    assert read["name:CA_11634"]["kind"] == "date"
+    assert read["name:CA_11634"]["fmt"] == "MM/DD/YYYY"
+    assert "label:resume" in read  # not the random id: found again after the upload
+    asked = portal.questions_from(portal.public_fields(reading["fields"]))
+    assert {q["id"]: q["kind"] for q in asked}["name:CA_11634"] == "date"
+
+    extra = [item("name:CA_11634", "Date Available", "in 7 days", kind="date"),
+             item("label:resume", "Resume", str(resume), kind="file")]  # fmt: skip
+    async with browser.page() as page:
+        report = await portal.fill_form(page, URL, plan + extra, allowed=ALLOWED)
+    got = {f["id"]: f for f in report["fields"]}
+    when = (dt.date.today() + dt.timedelta(days=7)).strftime("%m/%d/%Y")
+    assert got["name:CA_11634"]["ok"] and got["name:CA_11634"]["got"] == when
+    assert got["name:CA_11634"]["wanted"] == when  # the approved "in 7 days", as typed
+    assert got["label:resume"]["ok"] and got["label:resume"]["got"] == resume.name
+    assert not [p for p in report["problems"] if "Resume" in p or "Date" in p], report["problems"]
+
+
 async def test_a_typed_city_that_is_not_one_of_the_suggestions_is_not_kept(plan):
     plan = [i if i["id"] != "name:location" else {**i, "value": "Nowhere Town"} for i in plan]
     browser = FixtureBrowser({"jobs.lever.co": form()})

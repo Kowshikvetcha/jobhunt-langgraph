@@ -75,6 +75,11 @@
               {% for o in q.options %}<option value="{{ o }}" {% if o == q.suggestion %}selected{% endif %}>{{ o }}</option>{% endfor %}
             </select>
           {% endif %}
+        {% elif q.kind == "date" %}
+          <input type="text" name="q:{{ q.id }}" value="{{ q.suggestion or '' }}"
+                 placeholder="in 7 days · next week · today · 2026-12-08">
+          <p class="muted">A date, or relative to the day the form is filled ("in 7 days",
+            "next week"): it is typed in the form's own format when the form is filled.</p>
         {% else %}
           <input type="text" name="q:{{ q.id }}" value="{{ q.suggestion or '' }}">
         {% endif %}

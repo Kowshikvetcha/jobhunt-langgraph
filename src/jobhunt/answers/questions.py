@@ -20,7 +20,8 @@ from jobhunt.core.http import HttpClient
 from jobhunt.discover.sources.base import BoardNotFound, get_json
 
 # "location": Greenhouse's geocoded city field (filled by clicking a suggestion)
-Kind = Literal["text", "textarea", "select", "multiselect", "file", "location"]
+# "date": a date field read from the page (answers: answers/dates.py)
+Kind = Literal["text", "textarea", "select", "multiselect", "file", "location", "date"]
 
 
 class Question(TypedDict):

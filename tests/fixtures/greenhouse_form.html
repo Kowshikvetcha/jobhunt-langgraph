@@ -121,6 +121,9 @@ function geoSuggestions(text) {
   return [`${c} Heights, Far State, Elsewhere`, `${c}, Example State, Example Land`];
 }
 
+// A test may set window.MENUS_LATE_MS: menus ignore the user until then, like
+// dropdowns React has not made interactive yet on a slow load.
+const T0 = Date.now();
 document.querySelectorAll('div.select').forEach((host) => {
   const id = host.dataset.id, required = host.dataset.required === 'true';
   const options = host.dataset.options ? JSON.parse(host.dataset.options) : [];
@@ -152,6 +155,7 @@ document.querySelectorAll('div.select').forEach((host) => {
     return options.filter((o) => !q || o.toLowerCase().includes(q));
   }
   function refresh() {
+    if (Date.now() - T0 < (window.MENUS_LATE_MS || 0)) { menu.hidden = true; return; }
     if (host.dataset.async === 'geo') {
       clearTimeout(timer); menu.hidden = true;
       timer = setTimeout(() => show(geoSuggestions(input.value)), 400);  // loads late

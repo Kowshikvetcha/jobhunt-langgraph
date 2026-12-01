@@ -85,6 +85,16 @@ async def test_every_kind_of_field_is_filled_and_read_back(resume, tmp_path):
     assert browser.submitted == [False]  # the submit button was never pressed
 
 
+async def test_dropdowns_that_start_working_late_get_a_second_try(resume, tmp_path):
+    # seen live: on one load every dropdown failed while the text boxes filled
+    late = "<script>window.MENUS_LATE_MS = 1500;</script>"
+    browser = FixtureBrowser({"job-boards.greenhouse.io": form_html(late)})
+    report = await run(browser, full_plan(resume), tmp_path)
+
+    assert report["status"] == "filled", report["problems"]
+    assert all(x["ok"] for x in report["fields"])
+
+
 async def test_a_value_the_page_drops_is_caught(resume, tmp_path):
     extra = '<label for="question_5">Portfolio URL</label><input id="question_5" data-clears>'
     browser = FixtureBrowser({"job-boards.greenhouse.io": form_html(extra)})

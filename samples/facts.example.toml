@@ -27,6 +27,8 @@ currently_working = "Yes"
 current_company = "Example Retail Co"
 current_title = "Data Engineer"
 notice_days = "30"            # 0 = can start immediately
+available_days = "7"          # a "Date Available" / interview-availability date: today + this
+last_working_days = "60"      # "LWD" / last working day: today + this, a weekday
 employers = ["Example Retail Co", "Example Analytics"]
 us_hours = "No"
 relocate_yes = ["Example City", "Other City"]   # "willing to relocate to <city>?" -> Yes

@@ -632,6 +632,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | swap a model | `data/models.toml` `[roles.judge] model = "provider:model"` | `pytest -m live`, `jobhunt eval-triage` |
 | change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval fit` before a real run |
 | change an answer or mail prompt, or a model role | `answers/prompts.py`, `tracker/prompts.py`, `data/models.toml` | `jobhunt eval answers` / `jobhunt eval mail`: flipped cases are listed |
+| how date questions are answered | `data/facts.toml` `[work]`: `notice_days` (start / joining date), `available_days` ("Date Available", interview availability), `last_working_days` (LWD, moved to a weekday); relative answers in `answers/dates.py` | `pytest tests/test_answers_dates.py` |
 | add an evaluation case | a line in `samples/evals/*.jsonl` (fictional, example.com addresses) | `jobhunt eval <suite>` |
 | change a fact (notice, salary, skill years) | `data/facts.toml` | nothing: the next form reads it (facts come before the bank) |
 | correct a saved answer | `jobhunt answers add "<question>" "<answer>"` (same question = same key) | `jobhunt answers list --search "..."` |

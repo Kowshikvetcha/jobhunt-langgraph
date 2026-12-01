@@ -38,6 +38,12 @@ class Work(BaseModel):
     current_company: str = ""
     current_title: str = ""
     notice_days: str = ""  # e.g. "30"; 0 = immediately
+    # Days from today for a DATE question about availability ("Date Available",
+    # interview availability); a start or joining date uses notice_days.
+    available_days: str = ""
+    # "LWD" / last working day questions: today + this many days, moved back to
+    # the Friday before when it lands on a weekend.
+    last_working_days: str = ""
     employers: list[str] = Field(default_factory=list)
     us_hours: str = ""  # willing to work US hours: "Yes" / "No"
     # "Are you willing to relocate to <city>?": Yes for these places, No for

@@ -249,6 +249,23 @@ Each one is now in the local test page (`tests/fixtures/portal_form.html`).
 
 ## Gotchas we hit
 
+- **A field key that changed between two page loads** (first real day,
+  Workable): the résumé input's id ends in a random tail
+  (`input_files_input_KuXgZYPFNBcKYNJt`), new on every load and again after
+  the upload re-renders it. The read-back could not find "the same" field and
+  saw a new required one. Ids with a generated tail (mixed-case runs, UUIDs)
+  now fall back to the label key, `label:resume`.
+- **A date picker that drops a pasted value.** Workable's "Date Available"
+  is a masked text box (`placeholder="MM/DD/YYYY"`): `fill()` sets the value
+  in one go and the mask clears it; typed keys stay. Date fields are now
+  their own kind (format from the placeholder), the answer may be relative
+  ("in 7 days", answers/dates.py), and the filler types the date on the day
+  of filling. Found with a live probe that typed only a date, never submitting.
+- **A cookie dialog covering the page** blocks every mouse click (Workable).
+  Filling uses keys and `fill()`, which need no pointer; jobhunt never
+  answers a consent dialog for you. A live submit there needs the button
+  click: still to be seen on the first live Workable application.
+
 - **An agent in a `durability="sync"` run crashed** with `AttributeError:
   'AsyncPregelLoop' object has no attribute '_put_checkpoint_fut'`. The nested
   graph inherited the parent's durability and, having no checkpointer, waited

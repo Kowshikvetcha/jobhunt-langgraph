@@ -25,13 +25,15 @@ page is only ever the posting's own site (`allowed_hosts`).
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired
 from urllib.parse import urlparse
 
 from typing_extensions import TypedDict
 
+from jobhunt.answers.dates import format_date, to_date
 from jobhunt.answers.resolvers import EEO_RE, match_option, norm_label
 from jobhunt.apply.channels.greenhouse import (
     CONFIRM_TEXTS,
@@ -66,7 +68,7 @@ HANDOFF_HOSTS = ("myworkdayjobs.com", "workday.com", "avature.net", "icims.com",
                  "successfactors.", "oraclecloud.com", "brassring.com")  # fmt: skip
 PORTAL_ATS = tuple(FORM_URLS)
 
-Widget = Literal["text", "textarea", "select", "radio", "checkbox", "checkboxes", "buttons",
+Widget = Literal["text", "textarea", "select", "radio", "checkbox", "checkboxes", "buttons", "date",
                  "combobox", "file"]  # fmt: skip
 
 
@@ -79,6 +81,7 @@ class PortalField(TypedDict):
     values: list[str]  # <option value=...> of a native select (parallel to options)
     selector: str  # '[data-jh-id="7"]' (valid until the next enumeration)
     items: list[str]  # one selector per option (radio / checkbox groups)
+    fmt: NotRequired[str]  # a date field's format, from its placeholder ("MM/DD/YYYY")
 
 
 # --------------------------------------------------------------------------
@@ -181,10 +184,13 @@ ENUMERATE_JS = r"""
   const req = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || marked(label);
   const tag = el => { const id = String(++n); el.setAttribute('data-jh-id', id); return '[data-jh-id="' + id + '"]'; };
   const UNSTABLE_ID = /^(:r|«r|react-select-\d|mui-\d|headlessui-|downshift-\d)/i;
+  // a generated tail, new on every page load: Workable's file input is
+  // "input_files_input_KuXgZYPFNBcKYNJt" (mixed case), others use UUIDs
+  const RANDOM_TAIL = /[_-](?=[A-Za-z0-9]*[a-z])(?=[A-Za-z0-9]*[A-Z])(?=[A-Za-z0-9]*[A-Z][A-Za-z0-9]*[A-Z])[A-Za-z0-9]{10,}$|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
   const keyOf = (el, label) => {
     const nm = el.getAttribute('name') || '';
     if (nm) return 'name:' + nm;
-    if (el.id && !UNSTABLE_ID.test(el.id)) return 'id:' + el.id;
+    if (el.id && !UNSTABLE_ID.test(el.id) && !RANDOM_TAIL.test(el.id)) return 'id:' + el.id;
     return 'label:' + label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 60);
   };
   const groupLabel = (el, root) => {
@@ -216,8 +222,16 @@ ENUMERATE_JS = r"""
         groups[g].options.push(lab); groups[g].items.push(tag(el)); members.get(groups[g]).push(el); return;
       }
       const label = labelOf(el, root);
-      let kind = 'text', options = [], values = [];
+      let kind = 'text', options = [], values = [], fmt = '';
+      // a date: <input type=date>, or a text box whose placeholder is a date
+      // format ("MM/DD/YYYY") or that sits in a date picker
+      const ph = (el.getAttribute('placeholder') || '').trim();
+      const DATE_PH = /^(?:dd|mm|yyyy|yy)([\/.\-])(?:dd|mm|yyyy|yy)\1(?:dd|mm|yyyy|yy)$/i;
       if (ty === 'file') kind = 'file';
+      else if (ty === 'date') { kind = 'date'; fmt = 'YYYY-MM-DD'; }
+      else if (tg === 'input' && (ty === '' || ty === 'text' || ty === 'tel')
+               && (DATE_PH.test(ph) || el.closest('[class*="datepicker" i]'))) {
+        kind = 'date'; fmt = DATE_PH.test(ph) ? ph.toUpperCase() : ''; }
       else if (tg === 'textarea') kind = 'textarea';
       else if (tg === 'select') { kind = 'select'; const ops = Array.from(el.options).filter(o => txt(o.textContent) && !o.disabled);
         options = ops.map(o => txt(o.textContent)); values = ops.map(o => String(o.value || '')); }
@@ -226,7 +240,7 @@ ENUMERATE_JS = r"""
       // a checkbox is required only by its own markup: "a phone number is
       // required" next to an optional SMS-consent box is help text
       const rq = ty === 'checkbox' ? (el.required || el.getAttribute('aria-required') === 'true' || /[*✱]\s*$/.test(label)) : req(el, label);
-      out.push({key: keyOf(el, label), label, kind, required: rq, options, values, selector: tag(el), items: []});
+      out.push({key: keyOf(el, label), label, kind, required: rq, options, values, fmt, selector: tag(el), items: []});
     });
     // Yes/No questions rendered as <button> pairs with aria-pressed (Ashby)
     const seen = new Set();
@@ -307,6 +321,7 @@ async def enumerate_fields(target: Any) -> list[PortalField]:
         fields.append(PortalField(
             key=key, label=label, kind=f["kind"], required=bool(f["required"]), options=opts,
             values=vals, selector=f["selector"], items=list(f.get("items") or []),
+            fmt=str(f.get("fmt") or ""),
         ))  # fmt: skip
     return fields
 
@@ -532,6 +547,7 @@ def public_fields(fields: list[PortalField]) -> list[dict[str, Any]]:
 
 
 QUESTION_KINDS = {"text": "text", "textarea": "textarea", "combobox": "text", "file": "file",
+                  "date": "date",
                   "select": "select", "radio": "select", "buttons": "select",
                   "checkbox": "select", "checkboxes": "multiselect"}  # fmt: skip
 
@@ -634,6 +650,26 @@ async def write(target: Any, page: Any, f: PortalField, item: FieldPlan, value: 
         await loc.set_input_files(value)
         await page.wait_for_timeout(UPLOAD_SETTLE_MS)
         return ""
+    if kind == "date":
+        # LEARN: the approved answer may be relative ("in 30 days"); it becomes
+        # a date here, on the day the form is filled, in the field's own format.
+        when = to_date(value, dt.date.today())
+        if when is None:
+            raise ValueError(f"not a date: {value!r}")
+        text = format_date(when, f.get("fmt", ""))
+        if f.get("fmt") == "YYYY-MM-DD" and await loc.evaluate("e => e.type === 'date'"):
+            await loc.fill(text, timeout=4000)  # a native date input takes ISO only via fill
+        else:
+            # LEARN: masked date pickers (Workable's, seen live) drop a value set in
+            # one go, as fill() does: keys, one at a time. focus(), not click(): a
+            # cookie dialog may cover the page, and keys need no pointer.
+            await loc.focus(timeout=4000)
+            await loc.press("ControlOrMeta+A")
+            await loc.press("Backspace")
+            await loc.press_sequentially(text, delay=30)
+        await loc.press("Tab")  # closes a date picker; never Enter
+        await page.wait_for_timeout(SETTLE_MS)
+        return text
     if kind == "select":
         pick = match_option(f["options"], value)
         if pick is None:

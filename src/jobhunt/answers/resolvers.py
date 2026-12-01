@@ -17,10 +17,12 @@ exception, for plain facts only: a value no option names takes the form's own
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from jobhunt.answers.dates import to_date
 from jobhunt.answers.facts import Facts
 from jobhunt.answers.questions import Question
 from jobhunt.triage.rules import GateConfig
@@ -460,6 +462,18 @@ def resolve(
                 else Ask(f"no {key} in data/facts.toml", sensitive=False, category="identity")
             )
 
+    # Your last working day ("LWD"), when you set last_working_days: a date
+    # field keeps it relative (dated when filled); a text field gets the date
+    # today, so a saved answer never carries a stale date into a later form
+    if re.search(r"\blwd\b|last\s+working\s+day|last\s+day\s+(?:at|in|with)\s+", n):
+        days = facts.work.last_working_days.strip()
+        if days.isdigit():
+            rel = f"in {int(days)} days, a weekday"
+            if q["kind"] == "date":
+                return Resolved(rel, "facts:work.last_working_days")
+            when = to_date(rel, dt.date.today())
+            return Resolved(when.strftime("%d %b %Y"), "facts:work.last_working_days")  # type: ignore[union-attr]
+
     # Current job
     if re.search(r"currently\s+(working|employed)|are\s+you\s+working", n):
         v = facts.work.currently_working
@@ -502,6 +516,23 @@ def resolve(
             if skill_known(m.group(1), profile_text)
             else None
         )
+
+    # A date field asking when you are available, kept relative ("in 7 days")
+    # and turned into a date when the form is filled: a start or joining date is
+    # today + notice_days; any other availability ("Date Available", interview
+    # availability) is today + available_days when you set it
+    if q["kind"] == "date":
+        start = re.search(r"start|join|commenc|notice|when\s+can\s+you", n)
+        if not start and not re.search(r"avail|interview|earliest", n):
+            return None  # date of birth, graduation...: not an availability
+        key = "notice_days"
+        if not start and facts.work.available_days.strip():
+            key = "available_days"
+        days = getattr(facts.work, key).strip()
+        if not days.isdigit():
+            return Ask("no notice period in data/facts.toml", sensitive=False, category="notice")
+        d = int(days)
+        return Resolved("today" if d == 0 else f"in {d} days", f"facts:work.{key}")
 
     # Notice period / start date
     if re.search(r"notice\s*period|start\s*date|when\s+can\s+you\s+(start|join)|"

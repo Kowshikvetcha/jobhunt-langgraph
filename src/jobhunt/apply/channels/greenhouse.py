@@ -26,6 +26,7 @@ Rules (ADR-029):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from pathlib import Path
 from typing import Any, Literal, NotRequired
@@ -42,12 +43,14 @@ UPLOAD_SETTLE_MS = 1500  # Greenhouse uploads the file and shows its name
 # Before reading back: let late re-renders and validation run, so a value the
 # page drops shortly after typing is caught rather than read in passing.
 READBACK_SETTLE_MS = 500
+NETWORK_IDLE_MS = 8000  # before filling: the page's scripts have loaded
+RETRY_AFTER_MS = 1000  # then one more try for each field that failed
 
 
 class FieldPlan(TypedDict):
     id: str  # Greenhouse field name = the control's id ("first_name", "question_123")
     label: str
-    kind: Literal["text", "textarea", "select", "multiselect", "file", "phone", "location"]
+    kind: Literal["text", "textarea", "select", "multiselect", "file", "phone", "location", "date"]
     value: Any  # str, list[str] (multiselect) or a file path
     required: bool
     voluntary: bool  # self-identification the form does not require: failure = warning
@@ -532,17 +535,34 @@ async def fill_form(
                 "problems": ["no application form on the page (posting closed?)"],
                 "warnings": [], "unfilled": [], "page_errors": await page_errors(page)}  # fmt: skip
 
+    # LEARN: text boxes work as soon as the HTML is there; react-select
+    # dropdowns only once React has started. Seen live (a capco form): on one
+    # load every dropdown failed while every text box filled, and the same
+    # dropdowns picked fine on the next load. Wait for the network to go quiet,
+    # then give each field that failed one more try.
+    with contextlib.suppress(Exception):  # a page that keeps polling never goes quiet
+        await page.wait_for_load_state("networkidle", timeout=NETWORK_IDLE_MS)
     problems: list[str] = []
     warnings: list[str] = []
     notes: dict[str, str] = {}
-    for item in plan:
+
+    async def fill(item: FieldPlan) -> None:
         try:
             ok, note = await _fill_one(page, item, country, calling_code)
         except Exception as exc:
             ok, note = False, f"error while filling: {str(exc).splitlines()[0][:120]}"
-        if not ok:
+        if ok:
+            notes.pop(item["id"], None)
+        else:
             notes[item["id"]] = note or "could not be filled"
         await page.wait_for_timeout(50)
+
+    for item in plan:
+        await fill(item)
+    if failed := [item for item in plan if item["id"] in notes]:
+        await page.wait_for_timeout(RETRY_AFTER_MS)
+        for item in failed:
+            await fill(item)
 
     await page.wait_for_timeout(READBACK_SETTLE_MS)
     fields: list[FieldResult] = []

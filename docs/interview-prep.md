@@ -2,7 +2,7 @@
 
 What to say about this project, the numbers to remember, three true stories,
 and practice questions with answers taken from the code. Facts match the
-repository as of **M9**; update the numbers and the built-vs-planned table as
+repository as of **M10** (all milestones); update the numbers and the built-vs-planned table as
 milestones land.
 
 **How to practise:** read a question, answer it out loud, then open the answer.
@@ -40,7 +40,8 @@ Contents: [Pitch](#the-pitch) · [Architecture](#architecture) ·
 > an LLM sorts the rest a few emails per call, every answer is checked
 > against its own email, and code ties each reply to the right application.
 > A daily run calls it all every morning and never submits; I decide in a
-> small local web console.
+> small local web console. And each LLM step is measured on labelled cases
+> through LangSmith's evaluator API.
 
 ### 2 minutes
 
@@ -224,7 +225,8 @@ Measured on real runs. Interviewers trust specific numbers you can explain.
 | **9 / 9** | Naukri drawers the old system closed before their last Save that still offer "Apply": closing sends nothing (the 3 it applied to show "Applied") |
 | **3 / 23 → 7 / 10** | Naukri postings qualified by rules when judged on card snippets, vs with full descriptions: so a new posting is saved only with its description |
 | **20 + 3** | real Naukri job pages read: Apply, or "Apply on company site" (handed to me, nothing clicked) |
-| **349 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
+| **100 %** | the first evaluation run: fit 8/8, answers 12/12 with a 0 % false-answer rate, mail 14/14 (also 42/42 with all 14 emails in one call, three times), ~$0.02 |
+| **358 + 5** | offline tests (incl. real headless Chrome against local copies of the forms and of Naukri, submit and the agent included) + live tests against the real models |
 
 ### The triage funnel
 
@@ -695,6 +697,27 @@ that is, and ambiguity goes to me.
   in hours; this runs while I watch, and the screen already removes most of the volume.
 </details>
 
+<details><summary><b>How do you evaluate the LLM parts?</b></summary>
+
+Three suites of labelled, fictional cases: postings for the triage step,
+questions for the answer proposals, emails for the tracker. Each suite's
+target calls the production function itself, which I split out of the nodes
+for this, so the eval runs the same lines the graph runs. Evaluators are code,
+because every expected answer is known; for answers I track the false-answer
+rate apart from accuracy, since a wrong answer under my name costs far more
+than a question to me. It runs on LangSmith's `aevaluate`: locally by default,
+or as a LangSmith experiment with a flag. Every run is saved and compared with
+the last, so a prompt change shows up as flipped cases.
+
+- **In the code:** `evals/suites.py`, `evals/harness.py`, ADR-041, chapter 17.
+- **Likely follow-up:** "Everything scored 100 %; so?" Then the set is a
+  regression guard, not a benchmark: it no longer tells good from better. The
+  next cases come from real failures and adversarial inputs.
+- **Gotcha worth telling:** with uploads off, LangSmith still traced the
+  evaluators and the model calls inside the target to its servers; a test
+  now fails if a local run makes any network request.
+</details>
+
 <details><summary><b>Why isn't the daily run one big graph?</b></summary>
 
 Because an application thread lives for days and pauses for me, and an
@@ -1102,8 +1125,11 @@ that the map step has a side effect, which is why the write is idempotent.
 
 <details><summary><b>What would you do differently, or what are the limitations?</b></summary>
 
-- The eval set is small and fictional. Real labels from my approve/reject
-  decisions are now being recorded.
+- The evaluation sets are small and fictional, and scored 100 % on the first
+  run: regression guards now, too easy to compare models. Real labels from my
+  approve/reject decisions are being recorded for harder cases.
+- The résumé writer, its judge and the form agent have no labelled
+  evaluation yet.
 - The judge leans lenient and costs the most.
 - The same role posted on two sources isn't de-duplicated yet.
 - Board discovery checks that a board exists, not that it's relevant.
@@ -1142,8 +1168,9 @@ in-memory rate limiter.
 
 ## Built vs planned
 
-Say "built" only for M0–M9. Describe the rest as the design you're
-implementing next.
+Say "built" for M0–M10: every milestone exists. What hasn't happened yet is
+in the status column (live runs that wait for my go-ahead); describe those as
+next steps, not as done.
 
 | Milestone | What | Status |
 |---|---|---|
@@ -1159,7 +1186,7 @@ implementing next.
 | M7 | Naukri: search in my logged-in Chrome (idle timeout + heartbeats), approval before Apply, drawer answered only from approved answers, rules and the bank, new questions back to me | built (no live Apply yet) |
 | M8 | Gmail tracker: rules screen, batched LLM sorting with checked answers, code matching, job progress | built (not run on my real inbox yet) |
 | M9 | Daily run (steps, caps, status, toast, Windows task) and a local web console (every pause, queued decisions, SSE) | built (the task not installed yet) |
-| M10 | LangSmith evaluations, polish | next |
+| M10 | Evaluations (fit, answers, mail) on LangSmith's evaluator API, portfolio README, system diagram | built (LangSmith upload needs a key) |
 
 ---
 

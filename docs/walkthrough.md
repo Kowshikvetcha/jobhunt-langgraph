@@ -529,7 +529,26 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 **`jobhunt schedule`** prints the `schtasks` line for
 [scripts/jobhunt_daily.cmd](../scripts/jobhunt_daily.cmd).
 
-## 15. Cross-cutting pieces
+## 15. Evaluations (M10)
+
+`jobhunt eval [fit|answers|mail]` → `cli.eval_cmd()` → `evals.harness.run_suite()`
+([evals/harness.py](../src/jobhunt/evals/harness.py)):
+
+1. `load_cases()` reads the suite's file in `samples/`; `make_target()`
+   ([evals/suites.py](../src/jobhunt/evals/suites.py)) builds the target over the
+   fictional profile: `triage.evaluation.assess_case`,
+   `answers.nodes.propose_and_check` (+ option fitting), or, for mail,
+   `tracker.nodes.sort_texts` run in batches first (once per repetition) and
+   looked up per case;
+2. local: `to_examples()` + `aevaluate(..., upload_results=False,
+   disable_evaluator_tracing=True)` with the target run under
+   `tracing_context(enabled=False)`; `--langsmith`: `sync_dataset()` +
+   `aevaluate(data="jobhunt-<suite>", client=make_client(...))`;
+3. rows (outputs, scores per evaluator), `_summary()` with the suite's summary
+   evaluators, `compare()` with the last saved run, saved in
+   `state/evals/<suite>/<time>.json`; `_print_eval()` shows the table.
+
+## 16. Cross-cutting pieces
 
 | Concern | Code | One-line idea |
 |---|---|---|
@@ -546,7 +565,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | The form agent | [apply/form_agent.py](../src/jobhunt/apply/form_agent.py) | the one agent: read-only tools, structured answer of keys and snippet ids, every claim checked; only where code cannot read a form |
 | The browser | [core/browser.py](../src/jobhunt/core/browser.py) | one page per node, behind a cross-process lock; launch or CDP attach (Naukri always attaches); snapshots on failure |
 
-## 16. How it is tested
+## 17. How it is tested
 
 - **No network, no cost:** [tests/http_fakes.py](../tests/http_fakes.py)
   (`Routes` behind `httpx.MockTransport`) and [tests/fakes.py](../tests/fakes.py)
@@ -591,6 +610,10 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
   without Chrome, continue, the queue) and [test_console.py](../tests/test_console.py)
   (FastAPI's `TestClient`: pages, every decision, the token/Origin/Host checks,
   a live approval's two acts, busy → queued, files, SSE).
+- **Evaluations:** [test_evals.py](../tests/test_evals.py) runs every suite
+  through the real harness with fake models whose answers are known (a planted
+  mistake, a judge that lets a guess through), checks each metric, the saved
+  runs and their comparison, and fails if a local run makes any network request.
 - **Offline embeddings:** `BagOfWordsEmbeddings` (tests/fakes.py) hashes words
   into a vector, so the Store's search works with no network.
 - **Spikes** ([scripts/spikes/](../scripts/spikes/)): small scripts that pin
@@ -599,7 +622,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 - **Live:** `pytest -m live` makes one real call per model role and runs the
   labelled triage set. `jobhunt eval-triage` runs the same set from the CLI.
 
-## 17. Where to change things
+## 18. Where to change things
 
 | You want to... | Change | And then |
 |---|---|---|
@@ -607,7 +630,9 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | tune a gate | `data/preferences.toml` `[triage.gates]` | nothing: the verdict stamp changes, so the next triage re-checks everything (LLM answers from cache) |
 | change a threshold | `data/preferences.toml` `[triage.llm]` | same as above |
 | swap a model | `data/models.toml` `[roles.judge] model = "provider:model"` | `pytest -m live`, `jobhunt eval-triage` |
-| change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval-triage` before a real run |
+| change a prompt | `triage/prompts.py`, **bump `PROMPT_VERSION`** | `jobhunt eval fit` before a real run |
+| change an answer or mail prompt, or a model role | `answers/prompts.py`, `tracker/prompts.py`, `data/models.toml` | `jobhunt eval answers` / `jobhunt eval mail`: flipped cases are listed |
+| add an evaluation case | a line in `samples/evals/*.jsonl` (fictional, example.com addresses) | `jobhunt eval <suite>` |
 | change a fact (notice, salary, skill years) | `data/facts.toml` | nothing: the next form reads it (facts come before the bank) |
 | correct a saved answer | `jobhunt answers add "<question>" "<answer>"` (same question = same key) | `jobhunt answers list --search "..."` |
 | reuse fewer or more similar answers | `[answers] bank_min_score` in `data/preferences.toml` | a few `answers list --search` checks |
@@ -632,7 +657,7 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
 | change how the drawer is read | `READ_JS`, `wait_next`, `write` in `apply/channels/naukri.py` | the same widget in `tests/fixtures/naukri_job.html` and a test in `test_naukri_flow.py` |
 | change the tailor's prompts | `tailor/prompts.py`, **bump `PROMPT_VERSION`** | `pytest tests/test_tailor_graph.py`, then a real `jobhunt tailor` |
 
-## 18. Suggested reading order
+## 19. Suggested reading order
 
 1. [playground/jd_summary.py](../src/jobhunt/playground/jd_summary.py): the
    whole Graph API in 150 lines.
@@ -669,6 +694,8 @@ same tables ([core/mail_store.py](../src/jobhunt/core/mail_store.py)).
    [tracker/rules.py](../src/jobhunt/tracker/rules.py).
 12. [runner.py](../src/jobhunt/runner.py), then [web/app.py](../src/jobhunt/web/app.py)
    and [web/templates/app.html](../src/jobhunt/web/templates/app.html).
-13. [core/context.py](../src/jobhunt/core/context.py) and
+13. [evals/suites.py](../src/jobhunt/evals/suites.py), then
+   [evals/harness.py](../src/jobhunt/evals/harness.py).
+14. [core/context.py](../src/jobhunt/core/context.py) and
    [core/services.py](../src/jobhunt/core/services.py).
-14. Any test file next to what you just read.
+15. Any test file next to what you just read.

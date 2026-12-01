@@ -1,7 +1,45 @@
 # Architecture
 
-Target design (built milestone by milestone; status column shows what exists).
-Decisions behind it: [docs/decisions](decisions/README.md).
+All ten milestones are built (M0–M10). Decisions behind the design:
+[docs/decisions](decisions/README.md); the code, function by function:
+[walkthrough](walkthrough.md).
+
+## System overview
+
+```mermaid
+flowchart TB
+    subgraph callers["callers (plain Python)"]
+        RUN["daily run<br/>runner.py · Windows task"]
+        CLI["CLI<br/>cli.py"]
+        WEB["web console<br/>web/app.py · 127.0.0.1"]
+        EVAL["evaluations<br/>evals/ · LangSmith aevaluate"]
+    end
+    subgraph graphs["LangGraph graphs"]
+        DISC["discover<br/>Send x ~115 sources + Naukri scan"]
+        TRI["triage<br/>rules → LLM facts → verdict → judge"]
+        APP["application (one thread per job)<br/>load → tailor ∥ read_form → answers<br/>→ fill_form → approve ⏸ → submit"]
+        TRK["tracker<br/>Gmail → screen → sort (batches) → match"]
+    end
+    subgraph store["state/ (SQLite, gitignored)"]
+        DOM[("jobhunt.db<br/>jobs, triage, applications,<br/>attempts, mail, progress")]
+        CK[("checkpoints.db<br/>application threads")]
+        ST[("store.db<br/>answer bank + vectors")]
+        ART[/"artifacts/<br/>résumés, screenshots"/]
+    end
+    EXT["outside: ATS boards & forms, Naukri,<br/>Gmail (read-only), OpenAI"]
+    RUN --> DISC & TRI & APP & TRK
+    CLI --> DISC & TRI & APP & TRK
+    WEB --> APP & TRK
+    EVAL -. "same code paths,<br/>fictional cases" .-> TRI & APP & TRK
+    DISC & TRI & APP & TRK --> DOM
+    APP --> CK & ST & ART
+    graphs <--> EXT
+```
+
+The graphs never call each other: they share the domain database. Each
+application is its own top-level thread, so a pause waits on disk for days;
+the callers decide when a graph runs, and only a call you make carries
+permission to submit (ADR-030, ADR-039).
 
 ## Graphs
 
@@ -102,7 +140,7 @@ flowchart TB
 |---|---|
 | `config/` | Public, neutral settings and model roles |
 | `data/` (gitignored) | Personal profile, master résumé (`resume_source.md`), projects (`projects.json`), preferences, facts (`facts.toml`), private values |
-| `samples/` | Synthetic data for tests, demos, Studio |
+| `samples/` | Synthetic data for tests, demos, Studio; the evaluation sets (`triage_eval.jsonl`, `evals/answers.jsonl`, `evals/mail.jsonl`) |
 | `state/` (gitignored) | SQLite databases, `browser.lock`, generated artifacts (`artifacts/resumes/<job>/<hash>/`, `artifacts/forms/<job>/<time>/form.png`, `artifacts/snapshots/<date>/`) |
 | `src/jobhunt/core/` | settings, env isolation, models, budget, DB, jobs repo, HTTP client, tracing, PII, `browser.py` (form browser, lock, snapshots), `attempts.py` (live submit attempts), `gmail.py` (Gmail health, security codes) |
 | `src/jobhunt/discover/` | discover graph: `state.py`, `nodes.py`, `graph.py`, `registry.py`, `sources/` (ATS fetchers, feeds, link extraction, `naukri.py`: search pages and job pages in your browser) |
@@ -112,6 +150,7 @@ flowchart TB
 | `src/jobhunt/tracker/` | tracker graph: `rules.py` (screen, company keys, match, stages), `prompts.py` (`MailBatch`, masked excerpts, the batch check), `state.py`, `nodes.py`, `graph.py`; its record in `core/mail_store.py` |
 | `src/jobhunt/tailor/` | tailor subgraph: `resume.py` (master résumé, ids, masked view), `select.py` (ported rules), `prompts.py` (`Draft` with citations, `FactCheck`), `checks.py` (rules, repair), `render.py` (HTML, PDF), `state.py`, `nodes.py`, `graph.py` |
 | `src/jobhunt/runner.py` | the daily run: its steps, the status file, the toast (`core/notify.py`) |
+| `src/jobhunt/evals/` | the evaluation suites (`suites.py`: targets, evaluators) and the harness (`harness.py`: LangSmith `aevaluate`, local or uploaded, saved runs in `state/evals/`) |
 | `src/jobhunt/web/` | the web console: `app.py` (routes, safety, background resumes, SSE), `templates/` |
 | `src/jobhunt/playground/` | learning graphs (`jd_summary`, `loop_probe`) |
 | `scripts/` | `pii_guard.py` (pre-commit), `spikes/` (Windows checks, LangGraph behaviour spikes) |

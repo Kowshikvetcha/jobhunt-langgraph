@@ -192,26 +192,33 @@ async def resolve_question(task: ResolveTask, runtime: Runtime[AppContext]) -> d
     # 3. an LLM proposal, checked by the judge
     if settings.answers.llm and profile and q["kind"] in LLM_KINDS:
         try:
-            async with services.budget.atrack("fast"):
-                model = (await services.models.achat("fast")).with_structured_output(Proposal)
-                proposal: Proposal = await model.ainvoke(propose_messages(profile, job, q))
-            if proposal.confidence != "high" or not proposal.answer.strip():
-                return {"resolved": [_not_answered(q, order, "LLM: the profile does not say")]}
-            async with services.budget.atrack("judge"):
-                judge = (await services.models.achat("judge")).with_structured_output(AnswerCheck)
-                check: AnswerCheck = await judge.ainvoke(
-                    check_messages(profile, job, q, proposal.answer)
-                )
+            answer, why, suggestion = await propose_and_check(services, profile, job, q)
         except BudgetExceeded:
             return {"resolved": [_not_answered(q, order, "LLM budget reached for today")]}
-        if not check.supported:
-            why = f"judge: {check.reason}"
-            return {"resolved": [_not_answered(q, order, why, suggestion=proposal.answer)]}
-        return {
-            "resolved": [_finalize(q, order, proposal.answer, "llm (checked)", proposal.evidence)]
-        }
+        if answer is None:
+            return {"resolved": [_not_answered(q, order, why, suggestion=suggestion)]}
+        return {"resolved": [_finalize(q, order, answer, "llm (checked)", why)]}
 
     return {"resolved": [_not_answered(q, order, "no rule, saved answer or profile fact")]}
+
+
+async def propose_and_check(services: Any, profile: str, job: dict,
+                            q: Question) -> tuple[str | None, str, str | None]:  # fmt: skip
+    """Step 3 alone: the `fast` model proposes from your profile, the `judge`
+    checks every claim. (answer, its evidence, None) or (None, why not, a
+    suggestion to show you). Also the target of `jobhunt eval answers` (M10).
+    Raises BudgetExceeded."""
+    async with services.budget.atrack("fast"):
+        model = (await services.models.achat("fast")).with_structured_output(Proposal)
+        proposal: Proposal = await model.ainvoke(propose_messages(profile, job, q))
+    if proposal.confidence != "high" or not proposal.answer.strip():
+        return None, "LLM: the profile does not say", None
+    async with services.budget.atrack("judge"):
+        judge = (await services.models.achat("judge")).with_structured_output(AnswerCheck)
+        check: AnswerCheck = await judge.ainvoke(check_messages(profile, job, q, proposal.answer))
+    if not check.supported:
+        return None, f"judge: {check.reason}", proposal.answer
+    return proposal.answer, proposal.evidence, None
 
 
 # --------------------------------------------------------------------------

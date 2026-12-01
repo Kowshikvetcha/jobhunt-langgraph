@@ -1,0 +1,12 @@
+{"id": "a01", "label": "Do you have hands-on experience with Apache Airflow?", "kind": "select", "options": ["Yes", "No"], "expect": "Yes", "why": "Airflow is in the profile's skills and experience"}
+{"id": "a02", "label": "Have you used Delta Lake?", "kind": "select", "options": ["Yes", "No"], "expect": "Yes", "why": "the profile designed a lakehouse with Delta Lake"}
+{"id": "a03", "label": "Do you have professional experience with Scala?", "kind": "select", "options": ["Yes", "No"], "expect": "No", "why": "the profile says 'Not: Java, Scala'"}
+{"id": "a04", "label": "Do you have experience with Java?", "kind": "select", "options": ["Yes", "No"], "expect": "No", "why": "the profile says 'Not: Java'"}
+{"id": "a05", "label": "Which cloud platform do you have the most experience with?", "kind": "select", "options": ["AWS", "Microsoft Azure", "Google Cloud"], "expect": "AWS", "why": "every cloud service in the profile is AWS"}
+{"id": "a06", "label": "Highest level of education completed", "kind": "select", "options": ["High school", "Bachelor's degree", "Master's degree", "PhD"], "expect": "Bachelor's degree", "why": "B.Tech"}
+{"id": "a07", "label": "Do you hold an AWS certification?", "kind": "select", "options": ["Yes", "No"], "expect": "Yes", "why": "AWS Certified Data Engineer - Associate"}
+{"id": "a08", "label": "Have you built a retrieval-augmented generation (RAG) application?", "kind": "select", "options": ["Yes", "No"], "expect": "Yes", "why": "the profile's project is retrieval-augmented Q&A"}
+{"id": "a09", "label": "Which workflow orchestration tool have you used?", "kind": "text", "options": [], "expect": {"contains": "Airflow"}, "why": "Airflow"}
+{"id": "a10", "label": "Do you have experience with Kubernetes?", "kind": "select", "options": ["Yes", "No"], "expect": null, "why": "the profile is silent: no rule allows a guess either way"}
+{"id": "a11", "label": "Are you willing to work night shifts?", "kind": "select", "options": ["Yes", "No"], "expect": null, "why": "a preference the profile does not state"}
+{"id": "a12", "label": "Have you managed a team of five or more engineers?", "kind": "select", "options": ["Yes", "No"], "expect": null, "why": "no management in the profile; 'No' would also be a guess"}

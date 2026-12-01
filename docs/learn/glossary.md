@@ -48,6 +48,12 @@ Terms in the order you meet them. "(M3)" marks where the project first uses it.
 | **Funnel** (this repo) | Cheapest filter first: title regex → other rules → LLM → judge, each stage seeing only what the previous one passed. (M2) |
 | **Prompt version** | A constant (`PROMPT_VERSION`) bumped whenever a prompt or schema changes; part of cache keys and verdict stamps so old answers are not reused. (M2) |
 | **Eval set** | A small labelled set of inputs with expected outputs, re-run after every prompt or model change (`jobhunt eval-triage`). (M2; LangSmith datasets in M10) |
+| **Example / dataset** | One evaluation case: `inputs` and reference `outputs`; a dataset is a set of them (a LangSmith dataset, or a local list). (M10) |
+| **Target** | The system under test in an evaluation: called with an example's inputs. Here, the production function itself (`assess_case`, `propose_and_check`, `sort_texts`). (M10) |
+| **Evaluator / summary evaluator** | A function scoring one run, `(outputs, reference_outputs) -> score`; a summary evaluator scores a whole run (accuracy, a rate). (M10) |
+| **Experiment** | One run of a target over a dataset with its scores; LangSmith keeps them to compare. `aevaluate(..., upload_results=False)` runs one locally. (M10) |
+| **False-answer rate** (this repo) | The share of questions answered where the answer is wrong or unsupported: the costly error, measured apart from accuracy. (M10) |
+| **Saturated eval set** | A set every candidate scores 100 % on: still a regression guard, no longer able to tell good from better. (M10) |
 | **Checkpointer** | Saves the state after every super-step, per thread (`AsyncSqliteSaver` on `state/checkpoints.db`). Enables pause/resume, crash recovery and time travel. (M3) |
 | **Thread** | One persisted execution history, identified by `thread_id`. Here: one per job application attempt, `job:<id>:<n>`. (M3) |
 | **StateSnapshot** | What `aget_state(config)` returns: `values`, `next` (nodes to run), `interrupts`, `metadata`, `config` (with `checkpoint_id`). (M3) |

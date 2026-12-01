@@ -152,26 +152,7 @@ async def classify(task: ClassifyTask, runtime: Runtime[AppContext]) -> dict:
     ids = {f"e{n}": r["id"] for n, r in enumerate(rows, 1)}
     texts = {eid: prompts.excerpt(r["sender"], r["subject"], body, masker, cfg.excerpt_chars)
              for eid, r, body in zip(ids, rows, bodies, strict=True)}  # fmt: skip
-    kept: dict[str, prompts.MailFacts] = {}
-    problems: dict[str, str] = {}  # final: checked, asked again, still wrong
-    budget_hit = False
-    try:
-        model = (await services.models.achat(cfg.role)).with_structured_output(prompts.MailBatch)
-        async with services.budget.atrack(cfg.role):
-            batch = await model.ainvoke(prompts.messages(list(texts.items())))
-        kept, first = prompts.check(batch, texts)
-        if len(texts) == 1:
-            problems = first
-        # LEARN: a batch answer that fails its check is asked again ALONE,
-        # once: no neighbour to confuse it with. Still wrong -> not used.
-        for eid in first if len(texts) > 1 else []:
-            async with services.budget.atrack(cfg.role):
-                one = await model.ainvoke(prompts.messages([(eid, texts[eid])]))
-            k, p = prompts.check(one, {eid: texts[eid]})
-            kept.update(k)
-            problems.update(p)
-    except BudgetExceeded:
-        budget_hit = True
+    kept, problems, budget_hit = await sort_texts(services, cfg.role, texts)
     out = []
     for eid, mid in ids.items():
         if eid in kept:
@@ -187,6 +168,33 @@ async def classify(task: ClassifyTask, runtime: Runtime[AppContext]) -> dict:
             out.append({"id": mid, "status": "pending", "why": "LLM budget reached for today"})
     runtime.stream_writer({"step": "sorted", "n": len(out), "budget": budget_hit})
     return {"sorted": out}
+
+
+async def sort_texts(services: Any, role: str, texts: dict[str, str]
+                     ) -> tuple[dict[str, prompts.MailFacts], dict[str, str], bool]:  # fmt: skip
+    """One batch of excerpts ({short id: text}) sorted by one call, every answer
+    checked, failures asked again alone. (kept, final problems, budget ran out).
+    Also the target of `jobhunt eval mail` (M10)."""
+    kept: dict[str, prompts.MailFacts] = {}
+    problems: dict[str, str] = {}  # final: checked, asked again, still wrong
+    try:
+        model = (await services.models.achat(role)).with_structured_output(prompts.MailBatch)
+        async with services.budget.atrack(role):
+            batch = await model.ainvoke(prompts.messages(list(texts.items())))
+        kept, first = prompts.check(batch, texts)
+        if len(texts) == 1:
+            problems = first
+        # LEARN: a batch answer that fails its check is asked again ALONE,
+        # once: no neighbour to confuse it with. Still wrong -> not used.
+        for eid in first if len(texts) > 1 else []:
+            async with services.budget.atrack(role):
+                one = await model.ainvoke(prompts.messages([(eid, texts[eid])]))
+            k, p = prompts.check(one, {eid: texts[eid]})
+            kept.update(k)
+            problems.update(p)
+    except BudgetExceeded:
+        return kept, problems, True
+    return kept, problems, False
 
 
 async def classify_failed(task: ClassifyTask, error: NodeError) -> Command:

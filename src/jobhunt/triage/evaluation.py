@@ -8,8 +8,9 @@ role or a threshold you can see whether decisions got better or worse.
 
     uv run jobhunt eval-triage        (about $0.02 with the default models)
 
-M10 turns this into a LangSmith dataset with evaluators; this is the
-smallest useful version of the same idea.
+M10 runs it through the evaluation harness (jobhunt/evals: `jobhunt eval
+fit`, LangSmith's evaluator API, results kept and compared); `assess_case`
+below is that suite's target.
 """
 
 from __future__ import annotations
@@ -52,23 +53,31 @@ def sample_profile(path: Path) -> str:
     return re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S).strip()
 
 
-async def evaluate(services: Any, cases: list[dict[str, Any]], profile: str) -> list[EvalRow]:
+async def assess_case(services: Any, profile: str, case: dict[str, Any]) -> dict[str, Any]:
+    """One posting through the triage LLM stage, as the graph does it:
+    {"verdict", "score", "judged"}."""
     llm = services.settings.triage.llm
+    jd = trim_jd(case["jd"], llm.max_jd_chars)
+    async with services.budget.atrack("fast"):
+        model = (await services.models.achat("fast")).with_structured_output(FitAssessment)
+        assessment = (await model.ainvoke(fit_messages(profile, case, jd))).model_dump()
+    score = fit_score(assessment)
+    outcome, _ = llm_outcome(score, assessment, llm)
+    judged = False
+    if outcome == "borderline":
+        judged = True
+        async with services.budget.atrack("judge"):
+            model = (await services.models.achat("judge")).with_structured_output(JudgeVerdict)
+            outcome = (
+                await model.ainvoke(judge_messages(profile, case, jd, assessment, score))
+            ).recommended
+    return {"verdict": outcome, "score": score, "judged": judged}
+
+
+async def evaluate(services: Any, cases: list[dict[str, Any]], profile: str) -> list[EvalRow]:
     rows = []
     for case in cases:
-        jd = trim_jd(case["jd"], llm.max_jd_chars)
-        async with services.budget.atrack("fast"):
-            model = (await services.models.achat("fast")).with_structured_output(FitAssessment)
-            assessment = (await model.ainvoke(fit_messages(profile, case, jd))).model_dump()
-        score = fit_score(assessment)
-        outcome, _ = llm_outcome(score, assessment, llm)
-        judged = False
-        if outcome == "borderline":
-            judged = True
-            async with services.budget.atrack("judge"):
-                model = (await services.models.achat("judge")).with_structured_output(JudgeVerdict)
-                outcome = (
-                    await model.ainvoke(judge_messages(profile, case, jd, assessment, score))
-                ).recommended
-        rows.append(EvalRow(case["id"], case["title"], case["label"], outcome, score, judged))
+        r = await assess_case(services, profile, case)
+        rows.append(EvalRow(case["id"], case["title"], case["label"], r["verdict"], r["score"],
+                            r["judged"]))  # fmt: skip
     return rows

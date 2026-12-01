@@ -132,7 +132,7 @@ is silently skipped.
 | [triage/prompts.py](../../src/jobhunt/triage/prompts.py) | the shared `RUBRIC`, schemas, JD trimming, `PROMPT_VERSION` history |
 | [triage/verdict.py](../../src/jobhunt/triage/verdict.py) | score and thresholds |
 | [triage/rules.py](../../src/jobhunt/triage/rules.py) | ported gates, generalised to a configurable home country |
-| [triage/evaluation.py](../../src/jobhunt/triage/evaluation.py) | the labelled sample set runner |
+| [triage/evaluation.py](../../src/jobhunt/triage/evaluation.py) | the labelled sample set runner (`assess_case`, since M10 the target of `jobhunt eval fit`, [chapter 17](17-evaluating-llm-systems.md)) |
 | [tests/test_triage_graph.py](../../tests/test_triage_graph.py) | funnel, judge, cache, budget, profile change |
 
 ## Gotchas we hit

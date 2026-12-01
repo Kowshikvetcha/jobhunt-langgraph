@@ -1,7 +1,7 @@
 """The `jobhunt` command line (Typer + Rich).
 
 M0: init, doctor, hello, budget, diagrams.  M1: discover, jobs, boards.
-M2: triage, jobs --status, show, eval-triage.
+M2: triage, jobs --status, show, eval-triage (M10: eval).
 M3: apply, pending, review, approve, reject, continue, threads, history, prune-threads.
 M4: answer, answers list/add/delete/import/reindex.  M5: tailor.
 M6: review --open, apply --live, approve --submit, continue --submit, sent, attempts.
@@ -555,30 +555,76 @@ def triage(
     )
 
 
-@app.command("eval-triage")
-def eval_triage() -> None:
-    """Run the LLM stage on the labelled sample postings (real calls, ~$0.02)."""
-    from jobhunt.triage.evaluation import evaluate, load_cases, sample_profile
+def _print_eval(report: dict) -> None:
+    from jobhunt.evals.suites import SUITES
+
+    suite = SUITES[report["suite"]]
+    key = report["primary"]
+    table = Table("case", "what", "got", "expected", "ok",
+                  title=f"{report['suite']}: {suite.what}")  # fmt: skip
+    for r in report["rows"]:
+        ok = r["scores"].get(key)
+        mark = "[green]yes[/]" if ok else ("[red]ERROR[/]" if r["error"] else "[red]NO[/]")
+        got = suite.got(r["outputs"]) if r["outputs"] else (r["error"] or "")[:60]
+        table.add_row(r["case"], suite.show(r["inputs"])[:52], got[:44], suite.want(r["reference"]),
+                      mark)  # fmt: skip
+    console.print(table)
+    parts = []
+    for k, v in report["summary"].items():
+        if v["score"] is None or (k == "errors" and not v["score"]):
+            continue
+        val = f"{v['score']:.0%}" if k != "errors" else str(v["score"])
+        parts.append(f"{k} [bold]{val}[/]" + (f" ({v['comment']})" if v["comment"] else ""))
+    console.print(" · ".join(parts), highlight=False)
+    m = report["meta"]
+    batch = f", batch {m['batch_size']}" if "batch_size" in m else ""
+    console.print(f"[dim]prompt {m.get('prompt')}, models {m['models']}{batch} · "
+                  f"${report['cost_usd']:.4f} · {report['path']}[/]", highlight=False)  # fmt: skip
+    if report["experiment"]:
+        console.print(f"LangSmith experiment: [bold]{report['experiment']}[/] "
+                      f"(dataset jobhunt-{report['suite']})")  # fmt: skip
+    for f in report["flipped"]:
+        word = "[green]now right[/]" if f["now"] > f["before"] else "[red]now wrong[/]"
+        console.print(f"  {f['case']}: {word} (was {f['before']:.0%}, now {f['now']:.0%})",
+                      highlight=False)  # fmt: skip
+
+
+@app.command("eval")
+def eval_cmd(
+    suites: Annotated[
+        list[str] | None, typer.Argument(help="fit, answers, mail (default: all three).")
+    ] = None,
+    langsmith: Annotated[
+        bool, typer.Option(help="Upload the dataset and the run to LangSmith (needs a key).")
+    ] = False,
+    batch: Annotated[int, typer.Option(help="mail: emails per LLM call.")] = 0,
+    repeat: Annotated[int, typer.Option(help="Run each case N times (consistency).")] = 1,
+) -> None:
+    """Measure the LLM steps on fictional labelled cases (M10): real model calls."""
+    from jobhunt.evals.harness import EvalSetupError, run_suite
+    from jobhunt.evals.suites import SUITES
 
     services = default_services()
-    samples = services.settings.paths.samples
-    rows = asyncio.run(
-        evaluate(
-            services,
-            load_cases(samples / "triage_eval.jsonl"),
-            sample_profile(samples / "profile.example.md"),
-        )
-    )
-    table = Table("case", "title", "label", "verdict", "fit", "judged", "ok",
-                  title="triage eval (fictional profile)")  # fmt: skip
-    for r in rows:
-        ok = "[green]yes[/]" if r.correct else "[red]NO[/]"
-        table.add_row(
-            r.id, r.title, r.label, r.verdict, str(r.score), "yes" if r.judged else "", ok
-        )
-    console.print(table)
-    labelled = [r for r in rows if r.label != "either"]
-    console.print(f"{sum(r.correct for r in labelled)}/{len(labelled)} labelled cases correct")
+    names = suites or list(SUITES)
+
+    async def run() -> None:
+        for name in names:
+            report = await run_suite(services, name, langsmith=langsmith,
+                                     batch_size=batch or None, repetitions=repeat)  # fmt: skip
+            _print_eval(report)
+            console.print()
+
+    try:
+        asyncio.run(run())
+    except EvalSetupError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+
+@app.command("eval-triage")
+def eval_triage() -> None:
+    """The triage LLM stage on its labelled cases: same as `jobhunt eval fit`."""
+    eval_cmd(["fit"], langsmith=False, batch=0, repeat=1)
 
 
 @app.command()

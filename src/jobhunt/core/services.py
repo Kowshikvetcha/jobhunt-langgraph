@@ -78,7 +78,12 @@ def build_services() -> Services:
         triage=TriageStore(jobs),
         # its own connection, default synchronous=FULL (see core/applications.py)
         applications=ApplicationStore(open_domain_db(settings.paths.domain_db)),
-        browser=BrowserProvider(settings.browser, settings.paths.browser_lock),
+        browser=BrowserProvider(
+            settings.browser,
+            settings.paths.browser_lock,
+            chrome_command=settings.runner.chrome_command,
+            chrome_wait_seconds=settings.runner.chrome_wait_seconds,
+        ),
         attempts=AttemptStore(open_domain_db(settings.paths.domain_db)),
         gmail=GmailReader(gmail_token(settings)) if settings.gmail.token_path else None,
         mail=MailStore(open_domain_db(settings.paths.domain_db)),

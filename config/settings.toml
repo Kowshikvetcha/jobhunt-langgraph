@@ -125,7 +125,10 @@ browser_channel = "chrome"    # Playwright channel for the PDF; "" = Playwright'
 # "launch": a separate Chrome started per form and closed after it (public ATS
 #           forms need no login; your own browser is never touched).
 # "attach": your logged-in automation Chrome over CDP (Naukri, M7). Start it with
-#           its own --user-data-dir and --remote-debugging-port=9222.
+#           its own --user-data-dir and --remote-debugging-port=9222, or set
+#           [runner] chrome_command and jobhunt starts it when it is not up.
+#           A real, persistent profile: fewer bot checks than "launch"'s
+#           throwaway one (every Greenhouse submit from "launch" drew a code).
 mode = "launch"
 cdp_url = "http://127.0.0.1:9222"
 channel = "chrome"            # launch mode: installed Chrome; "" = Playwright's Chromium

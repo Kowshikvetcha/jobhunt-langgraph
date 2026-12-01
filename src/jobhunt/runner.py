@@ -28,18 +28,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
-import socket
-import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
-from urllib.parse import urlparse
 
 from jobhunt.core import notify
 from jobhunt.core.applications import AlreadyOpen, Busy
-from jobhunt.core.browser import FileLock
+from jobhunt.core.browser import FileLock, ensure_chrome
 from jobhunt.core.context import AppContext
 from jobhunt.core.http import HttpClient
 from jobhunt.core.jobs import utc_now
@@ -75,39 +71,11 @@ def _first(exc: BaseException) -> str:
 # --------------------------------------------------------------------------
 # the automation Chrome (Naukri)
 # --------------------------------------------------------------------------
-def cdp_up(cdp_url: str) -> bool:
-    u = urlparse(cdp_url)
-    with socket.socket() as sock:
-        sock.settimeout(0.5)
-        return sock.connect_ex((u.hostname or "127.0.0.1", u.port or 9222)) == 0
-
-
 async def chrome_ready(settings: Any) -> tuple[bool, str]:
     """(ready, why not). Starts it with [runner] chrome_command if needed, as the
     old daily script did, and waits for its debugging port to answer."""
-    url, cmd = settings.browser.cdp_url, settings.runner.chrome_command
-    if await asyncio.to_thread(cdp_up, url):
-        return True, ""
-    if not cmd:
-        return False, "the automation Chrome is not running ([runner] chrome_command is empty)"
-    flags = 0
-    if os.name == "nt":  # its own process: it keeps running after this run ends
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-
-    def start() -> None:
-        subprocess.Popen(cmd, creationflags=flags, stdin=subprocess.DEVNULL,  # noqa: S603
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
-
-    try:
-        await asyncio.to_thread(start)
-    except OSError as exc:
-        return False, f"could not start the automation Chrome: {exc}"
-    deadline = time.monotonic() + settings.runner.chrome_wait_seconds
-    while time.monotonic() < deadline:
-        if await asyncio.to_thread(cdp_up, url):
-            return True, ""
-        await asyncio.sleep(2)
-    return False, f"the automation Chrome did not answer at {url}"
+    return await ensure_chrome(settings.browser.cdp_url, settings.runner.chrome_command,
+                               settings.runner.chrome_wait_seconds)  # fmt: skip
 
 
 # --------------------------------------------------------------------------

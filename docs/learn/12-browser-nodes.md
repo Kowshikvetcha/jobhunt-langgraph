@@ -200,6 +200,15 @@ your state (nothing clicked):
 
 ## Gotchas we hit
 
+- **A throwaway browser looks like a bot.** "launch" starts Chrome with a fresh
+  profile through Playwright, which marks it as automation-controlled
+  (`navigator.webdriver` is true). On the first live day every Greenhouse
+  submit from it drew an emailed "confirm you're a human" code. Your own
+  automation Chrome, attached over CDP, is a normal persistent profile
+  (`navigator.webdriver` false); forms now run there (ADR-043), and jobhunt
+  starts it when it is not running. Faking a human (stealth patches, fake
+  mouse movement) was ruled out: the checks are there to find a person.
+
 - **The file input disappears.** After a file is chosen, Greenhouse replaces
   the `<input type="file">` with the file's name. Reading `input.files`
   found nothing; the read-back now reads the name display.

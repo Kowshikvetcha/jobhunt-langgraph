@@ -10,10 +10,13 @@ Two modes (`[browser] mode`, ADR-028):
 * **launch** (default): a separate Chrome is started for each form and closed
   after it, with a fresh profile. Public ATS forms (Greenhouse) need no login,
   and your own browsers are never touched.
-* **attach**: your logged-in *automation* Chrome over CDP (Naukri, M7). We open
-  our OWN tab in its existing context (so its cookies apply), never navigate
-  your tabs, and on exit close only the tab we opened plus any popups it
-  spawned. Closing a CDP connection only detaches; your Chrome keeps running.
+* **attach**: your logged-in *automation* Chrome over CDP (Naukri, M7; every
+  form since the first live day, when the throwaway profile drew an emailed
+  security code on every Greenhouse submit). We open our OWN tab in its
+  existing context (so its cookies apply), never navigate your tabs, and on
+  exit close only the tab we opened plus any popups it spawned. Closing a CDP
+  connection only detaches; your Chrome keeps running. Not running: started
+  with [runner] chrome_command, when you set one (`ensure_chrome`).
 
 A cross-process file lock (ported from the old jh/safety.py) makes sure only
 one jobhunt process drives a form at a time: the daily runner, the CLI and the
@@ -36,11 +39,14 @@ import datetime as dt
 import os
 import re
 import shutil
+import socket
+import subprocess
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from jobhunt.core.settings import BrowserSettings
 
@@ -112,12 +118,53 @@ class FileLock:
 
 
 # --------------------------------------------------------------------------
+# Your automation Chrome: is it up, and start it if not (moved from runner.py)
+# --------------------------------------------------------------------------
+def cdp_up(cdp_url: str) -> bool:
+    u = urlparse(cdp_url)
+    with socket.socket() as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex((u.hostname or "127.0.0.1", u.port or 9222)) == 0
+
+
+async def ensure_chrome(cdp_url: str, cmd: list[str], wait_seconds: float) -> tuple[bool, str]:
+    """(ready, why not). Starts it with `cmd` (your Chrome, its own
+    --user-data-dir and the debugging port) if needed, and waits for the port."""
+    if await asyncio.to_thread(cdp_up, cdp_url):
+        return True, ""
+    if not cmd:
+        return False, "the automation Chrome is not running ([runner] chrome_command is empty)"
+    flags = 0
+    if os.name == "nt":  # its own process: it keeps running after jobhunt exits
+        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+
+    def start() -> None:
+        subprocess.Popen(cmd, creationflags=flags, stdin=subprocess.DEVNULL,  # noqa: S603
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+
+    try:
+        await asyncio.to_thread(start)
+    except OSError as exc:
+        return False, f"could not start the automation Chrome: {exc}"
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        if await asyncio.to_thread(cdp_up, cdp_url):
+            return True, ""
+        await asyncio.sleep(2)
+    return False, f"the automation Chrome did not answer at {cdp_url}"
+
+
+# --------------------------------------------------------------------------
 # The provider
 # --------------------------------------------------------------------------
 class BrowserProvider:
-    def __init__(self, settings: BrowserSettings, lock_path: Path) -> None:
+    def __init__(self, settings: BrowserSettings, lock_path: Path, *,
+                 chrome_command: list[str] | None = None,
+                 chrome_wait_seconds: float = 60.0) -> None:  # fmt: skip
         self.settings = settings
         self.lock = FileLock(lock_path)
+        self.chrome_command = list(chrome_command or [])
+        self.chrome_wait_seconds = chrome_wait_seconds
 
     @asynccontextmanager
     async def page(self, *, headless: bool | None = None,
@@ -165,6 +212,10 @@ class BrowserProvider:
     @asynccontextmanager
     async def _attached(self, pw: Any) -> AsyncIterator[Any]:
         url = self.settings.cdp_url
+        if self.chrome_command:
+            ready, why = await ensure_chrome(url, self.chrome_command, self.chrome_wait_seconds)
+            if not ready:
+                raise BrowserUnavailable(why)
         try:
             browser = await pw.chromium.connect_over_cdp(url)
         except Exception as exc:

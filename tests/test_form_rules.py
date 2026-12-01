@@ -153,3 +153,22 @@ def test_old_snapshots_are_pruned(tmp_path: Path):
         (tmp_path / name).mkdir()
     assert prune_snapshots(tmp_path, keep_days=14, today=dt.date(2026, 11, 30)) == 1
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-29", "not-a-date"]
+
+
+async def test_attach_starts_your_chrome_when_its_port_is_closed():
+    import socket
+    import sys
+
+    from jobhunt.core.browser import ensure_chrome
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    assert await ensure_chrome(url, [], 1) == (
+        False, "the automation Chrome is not running ([runner] chrome_command is empty)"
+    )  # fmt: skip
+    # a stand-in for Chrome: opens the debugging port, answers one check, exits
+    code = (f"import socket; s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(); "
+            "s.settimeout(20); s.accept()")  # fmt: skip
+    assert await ensure_chrome(url, [sys.executable, "-c", code], 20) == (True, "")

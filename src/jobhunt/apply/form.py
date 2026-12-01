@@ -19,23 +19,48 @@ from jobhunt.answers.resolvers import RESUME
 from jobhunt.apply.channels.greenhouse import FieldPlan
 
 KINDS = {"text", "textarea", "select", "multiselect", "date"}
+# "Autofill from resume", "Auto-fill with your CV": a box that reads the PDF to
+# pre-fill the form (Ashby, Lever). It is not the application's résumé field.
+AUTOFILL_RE = re.compile(r"\bauto[\s-]?fill", re.I)
+PLAIN_RESUME_RE = re.compile(r"^\W*(resume|résumé|cv|resume\s*/\s*cv|cv\s*/\s*resume)\W*$", re.I)
+
+
+def resume_target(answers: dict[str, Any]) -> str | None:
+    """The ONE file field that gets the tailored résumé.
+
+    Greenhouse: the field named "resume". Other forms (read from the page): the
+    best file field answered with the résumé: never an autofill box, a required
+    field before an optional one, a field labelled just "Resume"/"CV" before
+    others, then page order. (It used to be the first one: on an Ashby form
+    that was the optional "Autofill from resume" box, so the required Resume
+    field stayed empty and the submit was refused.)"""
+    items = [i for i in answers.get("items", [])
+             if i["status"] == "ok" and i["kind"] == "file" and i["answer"] == RESUME]  # fmt: skip
+    if not answers.get("from_page"):
+        return "resume" if any(i["id"] == "resume" for i in items) else None
+    items = [i for i in items if not AUTOFILL_RE.search(i["label"] or "")]
+    if not items:
+        return None
+
+    def rank(n: int) -> tuple[bool, bool, int]:
+        return (not items[n]["required"], not PLAIN_RESUME_RE.match(items[n]["label"] or ""), n)
+
+    return items[min(range(len(items)), key=rank)]["id"]
 
 
 def form_plan(answers: dict[str, Any], resume_file: Path | None) -> list[FieldPlan]:
     plan: list[FieldPlan] = []
-    resume_used = False
+    target = resume_target(answers)
     for item in answers.get("items", []):
         if item["status"] != "ok":
             continue
         value, kind = item["answer"], item["kind"]
         if kind == "file":
-            # Only ONE upload, the tailored résumé: on Greenhouse the field named
-            # "resume", on other forms the first file field answered with it.
-            if value != RESUME or resume_file is None or resume_used:
-                continue  # cover letters and other uploads: not filled (yet)
-            if item["id"] != "resume" and not answers.get("from_page"):
+            # Only ONE upload, the tailored résumé, into resume_target's field;
+            # cover letters, autofill boxes and other uploads stay empty.
+            if value != RESUME or resume_file is None or item["id"] != target:
                 continue
-            value, resume_used = str(resume_file), True
+            value = str(resume_file)
         elif item["id"] == "phone":
             kind = "phone"
         elif kind == "location" or item["id"] == "location":

@@ -162,6 +162,11 @@ def test_questions_seen_on_naukri():
     assert naukri("Are you willing to relocate to Far City?").answer == "No"
     elsewhere = naukri("Are you willing to relocate to Kolkata?")
     assert isinstance(elsewhere, Ask) and not elsewhere.sensitive
+    # the place first (the live Ashby form at CUBE)
+    assert naukri("If not in Bengaluru, are you ready to relocate?").answer == "Yes"
+    far = naukri("If you are not based in Far City, would you be willing to relocate?")
+    assert far.answer == "No"
+    assert isinstance(naukri("If not in Kolkata, are you ready to relocate?"), Ask)
     assert naukri("Are you ex-TCS employee? if not write NA").answer == "NA"
     assert naukri("Are you an ex-Infosys employee?").answer == "No"
     assert isinstance(naukri("Are you an ex Example employee?"), Ask)  # you were: details

@@ -227,6 +227,8 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
                     notes.append("no security code arrived in time")
             if seen == "confirmed":
                 status = "confirmed"
+            elif seen == "form_error":
+                notes.append(f"the site refused the form: {text}")
             else:
                 notes.append("no confirmation seen")
         except Exception as exc:  # after the click: unconfirmed, never raised
@@ -244,8 +246,10 @@ async def _fill_and_click(state: ApplicationState, services: Any, attempt: dict,
     # mail (the browser is closed by now) before asking you. Never when the
     # emailed code was not entered: then the form cannot have gone through
     # from here, and a receipt would come from somewhere else.
+    refused = any(n.startswith("the site refused the form") for n in notes)
     if (
         status != "confirmed"
+        and not refused  # the site said no: no receipt can be on its way
         and "no security code arrived in time" not in notes
         and (subject := await _wait_for_receipt(services, clicked_at, job["company"]))
     ):

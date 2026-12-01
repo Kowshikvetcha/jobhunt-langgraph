@@ -181,7 +181,11 @@ ENUMERATE_JS = r"""
     return t.slice(0, 300);
   };
   const marked = label => /^\s*[*✱]|[*✱]\s*$/.test(label) || /\(required\)/i.test(label);
-  const req = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || marked(label);
+  // a label whose CLASS says required, the asterisk drawn by CSS (Ashby:
+  // "_required_f7cvd_91"), so it is not in the label's text
+  const reqClass = x => !!x && /(^|[\s_-])required($|[\s_-])/i.test(String(x.className || ''));
+  const req = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || marked(label)
+    || [...(el.labels || [])].some(reqClass);
   const tag = el => { const id = String(++n); el.setAttribute('data-jh-id', id); return '[data-jh-id="' + id + '"]'; };
   const UNSTABLE_ID = /^(:r|«r|react-select-\d|mui-\d|headlessui-|downshift-\d)/i;
   // a generated tail, new on every page load: Workable's file input is
@@ -252,7 +256,8 @@ ENUMERATE_JS = r"""
       const prev = p.previousElementSibling;
       const label = groupLabel(p, root) || (prev && !prev.querySelector(CTRL) ? txt(vt(prev)).slice(0, 300) : '') || block(bs);
       out.push({key: 'buttons:' + label.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 60), label, kind: 'buttons',
-                required: marked(label), options: bs.map(x => txt(x.textContent)), values: [], selector: tag(p), items: []});
+                required: marked(label) || reqClass(prev) || reqClass(p) || !!p.closest('[aria-required=true]'),
+                options: bs.map(x => txt(x.textContent)), values: [], selector: tag(p), items: []});
     });
   }
   // radio / checkbox groups without a legend: their block's text
@@ -928,8 +933,10 @@ async def submit_button(page: Any) -> Any:
 
 
 EXTRA_CONFIRM = re.compile(
-    r"application success|application (has been )?(submitted|sent)|you.ve applied|"
-    r"thanks for your (application|interest)",
+    r"application success|application (has been |was )?(successfully )?(submitted|sent|received)|"
+    r"you.ve applied|thanks for your (application|interest)|"
+    # Ashby (seen live at CUBE): "Success · Your application was successfully submitted."
+    r"successfully submitted|submission (was )?successful",
     re.I,
 )
 
@@ -950,13 +957,50 @@ async def confirmation(page: Any) -> tuple[bool, str]:
     return False, text
 
 
+# The site's own "you can't submit this yet" after the click (seen live on Ashby:
+# "Your form needs corrections · Missing entry for required field: ...").
+FORM_ERROR = re.compile(
+    r"your form needs corrections|missing entry for required field|"
+    r"please (?:correct|fix) the (?:following )?errors?|"
+    r"please (?:complete|fill (?:in|out)) (?:all )?(?:the )?required fields|"
+    r"there (?:was|were) (?:an |some )?errors? (?:with|in) your (?:application|submission)",
+    re.I,
+)
+
+
+def form_error(text: str) -> str:
+    """The error banner's words ('' if none): its line and the two after it."""
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    for i, line in enumerate(lines):
+        if FORM_ERROR.search(line):
+            return " · ".join(lines[i : i + 3])[:300]
+    return ""
+
+
+async def page_error(page: Any) -> str:
+    for frame in page.frames:
+        try:
+            body = await frame.inner_text("body", timeout=2000)
+        except Exception:
+            continue
+        if err := form_error(body):
+            return err
+    return ""
+
+
 async def wait_outcome(page: Any, timeout_s: float) -> tuple[str, str]:
-    """After a click: ("confirmed" | "none", page text). Codes are Greenhouse-only."""
+    """After a click: ("confirmed" | "form_error" | "none", page text or the
+    site's error). Codes are Greenhouse-only.
+
+    LEARN: a "form_error" ends the wait at once. It is shown to you, not acted
+    on: you still answer "did it go through?" (ADR-030), now knowing why not."""
     waited, text = 0.0, ""
     while waited <= timeout_s:
         ok, text = await confirmation(page)
         if ok:
             return "confirmed", text
+        if waited >= 1.0 and (err := await page_error(page)):
+            return "form_error", err
         await page.wait_for_timeout(500)
         waited += 0.5
     return "none", text

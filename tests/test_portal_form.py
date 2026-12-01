@@ -69,6 +69,82 @@ def plan(resume) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
+# Ashby marks a required question only by a CSS class on its label (the "*" is
+# drawn by CSS): copied from the live CUBE form, where the relocate question was
+# read as optional, left blank, and Ashby refused the submit.
+ASHBY = """<!doctype html><html><body><form>
+<div class="ashby-application-form-field-entry">
+  <label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title"
+         for="sal">Expected Salary</label>
+  <input id="sal" name="sal" type="text"></div>
+<div class="ashby-application-form-field-entry">
+  <label class="_heading_f7cvd_52 _label_1jxsh_42 ashby-application-form-question-title"
+         for="web">Website</label>
+  <input id="web" name="web" type="text"></div>
+<div class="ashby-application-form-field-entry">
+  <label class="_heading_f7cvd_52 _required_f7cvd_91 ashby-application-form-question-title"
+         for="f7a8">If not in Bangalore, are you ready to relocate?</label>
+  <div class="_yesno_1jxsh_149 ashby-application-form-input-yesno">
+    <button type="button" aria-pressed="false" data-option="yes">Yes</button>
+    <button type="button" aria-pressed="false" data-option="no">No</button>
+    <input type="checkbox" tabindex="-1" name="f7a8"
+           style="opacity:0;position:absolute;width:0;height:0">
+  </div></div>
+<div class="ashby-application-form-field-entry">
+  <label class="_heading_f7cvd_52 ashby-application-form-question-title"
+    >Open to hybrid work?</label>
+  <div class="_yesno_1jxsh_149"><button type="button" aria-pressed="false">Yes</button>
+    <button type="button" aria-pressed="false">No</button></div></div>
+</form></body></html>"""
+
+
+async def test_ashby_required_questions_are_read_from_the_labels_class():
+    url = "https://jobs.ashbyhq.com/acme/abc/application"
+    browser = FixtureBrowser({"jobs.ashbyhq.com": ASHBY})
+    async with browser.page() as page:
+        reading = await portal.read_form(page, url, portal.allowed_hosts(url, "ashby"))
+    # (the yes/no widget's own hidden checkbox reads as an unlabelled optional
+    # field here, without Ashby's CSS: never asked, never filled)
+    got = {f["label"]: f["required"] for f in portal.public_fields(reading["fields"]) if f["label"]}
+    assert got == {"Expected Salary": True, "Website": False,
+                   "If not in Bangalore, are you ready to relocate?": True,
+                   "Open to hybrid work?": False}  # fmt: skip
+
+
+async def test_ashbys_success_page_is_a_confirmation():
+    page = (
+        "<h1>MLOps Engineer</h1><p>Overview</p><p>Application</p><h2>Success</h2>"
+        "<p>Your application was successfully submitted. We'll contact you if there are "
+        "next steps.</p>"
+    )  # fmt: skip  (the live CUBE page, after the click)
+    url = "https://jobs.ashbyhq.com/acme/abc/application"
+    browser = FixtureBrowser({"jobs.ashbyhq.com": f"<html><body>{page}</body></html>"})
+    async with browser.page() as p:
+        await p.goto(url)
+        seen, _ = await portal.wait_outcome(p, 5)
+    assert seen == "confirmed"
+    for words in ("Your application was received", "Submission successful",
+                  "Your application has been sent"):  # fmt: skip
+        assert portal.EXTRA_CONFIRM.search(words), words
+    assert not portal.EXTRA_CONFIRM.search("Submit application")  # the button is no receipt
+
+
+async def test_the_sites_own_form_error_after_the_click_ends_the_wait():
+    banner = ("<h1>MLOps Engineer</h1><div role=alert><p>Your form needs corrections</p>"
+              "<ul><li>Missing entry for required field: Ready to relocate?</li></ul></div>"
+              "<p>Name</p><input value='Jane'>")  # fmt: skip
+    assert portal.form_error("Name\nYour form needs corrections\nMissing entry for x\nEmail\n") == (
+        "Your form needs corrections · Missing entry for x · Email"
+    )
+    assert portal.form_error("A phone number is required for SMS updates") == ""  # help text
+    url = "https://jobs.ashbyhq.com/acme/abc/application"
+    browser = FixtureBrowser({"jobs.ashbyhq.com": f"<html><body>{banner}</body></html>"})
+    async with browser.page() as page:
+        await page.goto(url)
+        seen, text = await portal.wait_outcome(page, 30)
+    assert seen == "form_error" and "Missing entry for required field" in text  # in ~1 s
+
+
 async def test_the_reader_finds_every_control_with_a_stable_key():
     browser = FixtureBrowser({"jobs.lever.co": form()})
     async with browser.page() as page:

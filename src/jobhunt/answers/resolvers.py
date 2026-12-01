@@ -390,8 +390,14 @@ def _screeners(n: str, facts: Facts) -> Outcome:
             return Ask("a certification question your facts cannot settle",
                        sensitive=False, category="work")  # fmt: skip
         return Resolved("NA", "facts:work.certifications", f"none mentions {' '.join(subject)}")
-    if m := re.search(r"\b(?:ready|willing|open|comfortable)\s+(?:to|with)\s+"
-                      r"(?:relocat\w*|mov\w*)\s+(?:to\s+)?(.+)$", n):  # fmt: skip
+    # "Are you willing to relocate to Pune?", or the place first: "If not in
+    # Bangalore, are you ready to relocate?" (Ashby, CUBE)
+    m = re.search(r"\b(?:ready|willing|open|comfortable)\s+(?:to|with)\s+"
+                  r"(?:relocat\w*|mov\w*)\s+(?:to\s+)?(.+)$", n)  # fmt: skip
+    if not m and re.search(r"\b(?:ready|willing|open|comfortable)\s+(?:to|with)\s+relocat", n):
+        m = re.search(r"\bif\s+(?:you\s+are\s+)?not\s+(?:based\s+|located\s+|currently\s+)?"
+                      r"(?:in|at|from)\s+(.+?)\s+(?:are|would|will|do)\s+you\b", n)  # fmt: skip
+    if m:
         place = m.group(1).strip()
         if _place_in(place, facts.work.relocate_yes):
             return Resolved("Yes", "facts:work.relocate_yes", place)
@@ -413,9 +419,12 @@ def resolve(
     # Files and acknowledgements
     if q["kind"] == "file":
         # "Resume/CV", "Attach your resume", "Upload CV": the tailored résumé;
-        # a cover letter never is
-        if "cover" not in n and (
-            q["id"].startswith("resume") or re.search(r"\b(resume|cv|curriculum vitae)\b", n)
+        # a cover letter never is, nor an "Autofill from resume" box (it only
+        # pre-fills the form from the PDF; the real résumé field is elsewhere)
+        if (
+            "cover" not in n
+            and not re.search(r"\bauto\s?-?fill", n)
+            and (q["id"].startswith("resume") or re.search(r"\b(resume|cv|curriculum vitae)\b", n))
         ):
             return Resolved(RESUME, "your résumé (tailored in M5)")
         return None  # cover letter etc.: optional unless required

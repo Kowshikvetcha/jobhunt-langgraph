@@ -54,6 +54,42 @@ def test_form_plan_from_answers(tmp_path: Path):
     assert form_plan(answers, None) and all(p["kind"] != "file" for p in form_plan(answers, None))
 
 
+def test_the_resume_goes_to_the_real_resume_field_not_an_autofill_box(tmp_path: Path):
+    # The live Ashby form: an optional "Autofill from resume" box above the
+    # required "Resume" field. The first file field used to win.
+    autofill = {
+        **item("label:autofill", "file", RESUME, required=False),
+        "label": "Autofill from resume Upload your resume here to autofill key fields",
+    }
+    resume = {**item("id:_systemfield_resume", "file", RESUME), "label": "Resume"}
+    cover = {**item("id:cover", "file", RESUME, required=False), "label": "Cover letter"}
+    answers = {"from_page": True, "items": [autofill, item("name", "text", "Jane"), cover, resume]}
+    files = [p for p in form_plan(answers, tmp_path / "cv.pdf") if p["kind"] == "file"]
+    assert [p["id"] for p in files] == ["id:_systemfield_resume"]
+    # only an autofill box: no upload at all (it is not the application's résumé)
+    assert not [p for p in form_plan({"from_page": True, "items": [autofill]}, tmp_path / "cv.pdf")]
+    # an optional plain "CV" field loses to a required "Attach your resume"
+    cv = {**item("cv", "file", RESUME, required=False), "label": "CV"}
+    attach = {**item("attach", "file", RESUME), "label": "Attach your resume"}
+    plan = form_plan({"from_page": True, "items": [cv, attach]}, tmp_path / "cv.pdf")
+    assert [p["id"] for p in plan] == ["attach"]
+
+
+def test_an_autofill_box_is_not_answered_with_the_resume():
+    from jobhunt.answers.resolvers import resolve
+
+    q = {
+        "id": "label:autofill",
+        "label": "Autofill from resume Upload your resume here",
+        "kind": "file",
+        "required": False,
+        "options": [],
+        "section": "custom",
+    }
+    assert resolve(q, None, {}, None, "") is None  # facts/cfg unused for files
+    assert resolve({**q, "id": "id:resume", "label": "Resume"}, None, {}, None, "") is not None
+
+
 def test_calling_code_from_facts():
     assert calling_code("98765 43210", "+91 98765 43210") == "91"
     assert calling_code("098765 43210", "+919876543210") == "91"  # trunk zero

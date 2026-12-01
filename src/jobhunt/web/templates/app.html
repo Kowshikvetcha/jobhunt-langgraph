@@ -39,7 +39,8 @@
       <div><h2>Working…</h2>
         <p class="muted">jobhunt is on it. A decision or answers take about 10–30 seconds (saved, then the
           form is filled in a browser and read back). A new application takes a minute or two: it also
-          tailors your résumé first. This page refreshes every 3 seconds and shows the next step when
+          tailors your résumé first. <b>Sending</b> can take up to 3–4 minutes: after the click it waits for
+          the site's confirmation and, if none shows, for the company's email; if neither comes, it asks you. This page refreshes every 3 seconds and shows the next step when
           it is ready; you can leave it and come back.</p></div></div>
   </section>
 
@@ -49,6 +50,12 @@
     <div class="panel-h"><h2>{{ app.stage | capitalize }}</h2>{% if app.outcome %}{{ ui.chip(app.outcome, BUCKETS[bk][1]) }}{% endif %}</div>
     {% call ui.hint() %}Nothing to decide here: this is how the application ended (or where it stopped).{% endcall %}
     {% if values.outcome and values.outcome.reason %}<p>{{ values.outcome.reason }}</p>{% endif %}
+    {% set fp = (values.form or {}).get("problems") or [] %}
+    {% if fp and bk != "sent" %}
+    <div class="flash tone-bad" role="alert">{{ ui.icon("alert") }}<div><b>What was wrong with the form:</b>
+      <ul class="problem-list">{% for x in fp %}<li>{{ x }}</li>{% endfor %}</ul>
+      {% if values.form.screenshot and (values.form.screenshot | artifact) %}<a href="{{ values.form.screenshot | artifact }}" target="_blank">See the form as it was filled {{ ui.icon("external") }}</a>{% endif %}</div></div>
+    {% endif %}
     {% if app.decision_note %}<p class="muted">your note: {{ app.decision_note }}</p>{% endif %}
     {% if app.last_error %}
       {{ ui.flash(app.last_error, "bad", "alert") }}
@@ -146,6 +153,14 @@
   {# -------------------------------------------------------------- approve #}
   {% set p = payload.packet %}
   {% if payload.error %}{{ ui.flash(payload.error, "bad", "alert") }}{% endif %}
+  {% set broken = p.form.status == "problems" %}
+  {% if broken %}
+  <div class="flash tone-bad" role="alert">{{ ui.icon("alert") }}<div>
+    <b>This form isn't filled correctly, so it can't be sent.</b> jobhunt read the real form back and found:
+    <ul class="problem-list">{% for x in p.form.problems or [] %}<li>{{ x }}</li>{% endfor %}</ul>
+    Check the screenshot under "Form, as read back". Reject this one; once the cause is fixed, press
+    <b>Apply</b> on its page to try again.</div></div>
+  {% endif %}
   {% call ui.hint() %}Everything that would go to the company: the résumé, every answer, and the real form as
     jobhunt filled it. Check them, then decide at the bottom.{% endcall %}
 
@@ -216,7 +231,8 @@
     <div class="row"><label class="check"><input type="checkbox" name="send"> send it</label>
       <input class="field-wide" type="text" name="company" placeholder="type the company name: {{ p.job.company }}" autocomplete="off"></div>
     <div class="actions"><input class="field-wide" type="text" name="note" placeholder="note (optional)">
-      <button class="btn btn-live" name="decision" value="approve" data-live-submit>{{ ui.icon("send") }} Approve and send</button>
+      {% if broken %}<button class="btn btn-live" type="button" disabled title="The form has problems (see the red box at the top): it would be refused">{{ ui.icon("send") }} Approve and send</button>
+      {% else %}<button class="btn btn-live" name="decision" value="approve" data-live-submit>{{ ui.icon("send") }} Approve and send</button>{% endif %}
       <button class="btn btn-danger" name="decision" value="reject">Reject</button></div>
   </form>
   {% else %}

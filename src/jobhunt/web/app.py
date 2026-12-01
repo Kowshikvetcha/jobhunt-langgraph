@@ -129,7 +129,12 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         if response.headers.get("content-type", "").startswith("text/html"):
             # pages only: a PDF or screenshot opens in the browser's own viewer
             response.headers["Content-Security-Policy"] = CSP
-            response.headers["Referrer-Policy"] = "no-referrer"
+            # LEARN: "same-origin", not "no-referrer": under no-referrer Chrome
+            # sends `Origin: null` with a form post, and checked_form (rightly)
+            # refuses that as a foreign form, so every button failed. same-origin
+            # keeps the real Origin for our own forms and still sends nothing to
+            # the job sites the pages link to.
+            response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 

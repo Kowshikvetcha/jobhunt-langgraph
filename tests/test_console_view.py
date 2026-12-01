@@ -128,6 +128,15 @@ def test_apply_starts_a_live_application_that_stops_for_you(setup):  # noqa: F81
     assert len([a for a in s.applications.listing() if a["job_id"] == "lever:acme:2"]) == 1
 
 
+def test_a_browser_form_post_with_its_own_origin_works_and_null_is_refused(setup):  # noqa: F811
+    s, client, token = setup
+    form = {"csrf": token, "job_id": "lever:acme:2", "mode": "dry_run"}
+    null = client.post("/job/start", data=form, headers={"origin": "null"})
+    assert null.status_code == 403 and s.applications.listing() == []  # opaque origin: refused
+    own = client.post("/job/start", data=form, headers={"origin": "http://testserver"})
+    assert own.status_code == 200 and len(s.applications.listing()) == 1  # how Chrome posts
+
+
 def test_an_ended_attempt_offers_apply_but_a_sent_job_never(setup):  # noqa: F811
     s, client, token = setup
     a = start(s, "lever:acme:1")
@@ -155,6 +164,9 @@ def test_pages_allow_only_their_own_script_and_style(setup):  # noqa: F811
         # nothing the policy would block: no inline script, style or handler
         assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", r.text), url
         assert not re.search(r"\sstyle=|<style|\son[a-z]+=", r.text), url
+        # never "no-referrer": Chrome then posts forms with `Origin: null`, which
+        # checked_form refuses, so every button in a real browser would fail
+        assert r.headers["referrer-policy"] == "same-origin", url
     css = client.get("/static/console.css")
     assert css.status_code == 200 and "text/css" in css.headers["content-type"]
     assert client.get("/static/console.js").status_code == 200

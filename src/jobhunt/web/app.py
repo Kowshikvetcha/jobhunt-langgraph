@@ -69,6 +69,10 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
     token = secrets.token_urlsafe(24)
     hosts = LOCAL_HOSTS | set(extra_hosts)
     flash: dict[int, str] = {}  # messages from background tasks, per application
+    # Applications this console has resumed and not finished. A page shows them
+    # as working from your click on: the redirect after the click usually
+    # arrives before the background task has taken the thread's lease.
+    running: set[int] = set()
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.filters["artifact"] = artifact_url
     paths = services.settings.paths
@@ -104,6 +108,13 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         """The resume, after the response: runs the thread until its next pause."""
         req = {"application_id": app_id, "kind": kind, "payload": payload}
         try:
+            await _resume(app_id, kind, payload, req, allow_submit)
+        finally:
+            running.discard(app_id)
+
+    async def _resume(app_id: int, kind: str, payload: dict[str, Any], req: dict[str, Any],
+                      allow_submit: bool) -> None:  # fmt: skip
+        try:
             async with driver.open_graph(services) as graph:
                 if kind == "decide":
                     await driver.decide(services, graph, app_id, payload["decision"],
@@ -130,6 +141,7 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
 
     def schedule(tasks: BackgroundTasks, app_id: int, kind: str, payload: dict[str, Any],
                  **kw: Any) -> None:  # fmt: skip
+        running.add(app_id)
         tasks.add_task(resume_later, app_id, kind, payload, **kw)
 
     # ------------------------------------------------------------------ pages
@@ -159,7 +171,11 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
             row = await asyncio.to_thread(services.applications.get_with_job, app_id)
         except KeyError as exc:
             raise HTTPException(404, str(exc)) from exc
-        busy = bool(row["lease_owner"]) and (row["lease_until"] or "") > utc_now()
+        # working: this console is resuming it (no second Save); busy: anyone
+        # is, e.g. the daily run (your decision is queued for it).
+        working = app_id in running
+        busy = working or (bool(row["lease_owner"]) and (row["lease_until"] or "") > utc_now())
+        note = flash.pop(app_id, "")
         payload, values = None, {}
         async with driver.open_graph(services) as graph:
             snap = await graph.aget_state(driver.thread_config(row))
@@ -168,7 +184,10 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
                 payload = snap.interrupts[0].value
         return page(
             request, "app.html", app=row, payload=payload, values=values, busy=busy,
-            msg=flash.pop(app_id, "") or msg,
+            working=working,
+            # a message from a finished task always; the link's own ("Working on
+            # it...") only until the page shows the work itself
+            msg=note or ("" if busy else msg),
             queued=await asyncio.to_thread(services.applications.open_requests, app_id),
         )  # fmt: skip
 
@@ -312,4 +331,5 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         return StreamingResponse(events(), media_type="text/event-stream")
 
     app.state.services, app.state.token, app.state.flash = services, token, flash
+    app.state.running = running
     return app

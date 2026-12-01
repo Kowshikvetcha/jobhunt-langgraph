@@ -146,7 +146,18 @@ Windows toast says what needs you (`core/notify.py`, `scripts/notify.ps1`).
   the submit node ends the thread as "not submitted". Hence `LiveNeedsYou`,
   checked in the queue AND in the console.
 - **`TestClient` runs background tasks before it returns**, so a test sees
-  the thread already resumed; a real browser sees "working" first.
+  the thread already resumed. A real browser did NOT see "working" first, as
+  this chapter first claimed: the POST answers in milliseconds, the browser's
+  redirect usually arrives before the background task has taken the thread's
+  lease, so the page showed the old questions with no self-refresh, and the
+  first real Save looked stuck. The console now marks the application as
+  working at the click (an in-memory set, cleared when the task ends), hides
+  its forms meanwhile and refreshes until the next pause. Found on the first
+  real day, measured with a scratch server: POST 0.07 s, task start +0.05 s.
+- **"Task was destroyed but it is pending!"** in the console's terminal:
+  LangGraph's async Store batches its operations in a background asyncio
+  task that nothing awaits on close. `driver.open_store` now cancels and
+  awaits it.
 
 ## Try it
 

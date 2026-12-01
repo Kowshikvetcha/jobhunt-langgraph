@@ -158,6 +158,47 @@ def test_questions_are_answered_in_the_page(setup, home):
     assert s.applications.get(a["id"])["waiting_kind"] == "approve"
 
 
+def test_a_saved_page_says_working_from_the_click_until_the_next_pause(setup, home, monkeypatch):
+    s, client, token = setup
+    (home / "data" / "facts.toml").write_text("", encoding="utf-8")  # nothing known: all asked
+    a = start(s, "lever:acme:1")
+    running: set[int] = client.app.state.running
+    seen: dict[str, bool] = {}
+    real = driver.apply_request
+
+    async def watched(services, graph, req, **kw):
+        # the page loaded now (before the lease is taken) must say "working"
+        seen["running"] = req["application_id"] in running
+        return await real(services, graph, req, **kw)
+
+    monkeypatch.setattr(driver, "apply_request", watched)
+    answers = {"q:first_name": "Jane", "q:last_name": "Example", "q:email": "jane@example.com",
+               "q:phone": "555 0100"}  # fmt: skip
+    client.post(f"/app/{a['id']}/answer", data={"csrf": token, **answers},
+                follow_redirects=False)  # fmt: skip
+    assert seen["running"] and a["id"] not in running  # marked at the click, cleared at the end
+
+    running.add(a["id"])  # as the page looks while the resume runs
+    page = client.get(f"/app/{a['id']}?msg=Working+on+it...").text
+    assert f'content="3; url=/app/{a["id"]}"' in page  # refreshes, dropping the old message
+    assert "Working…" in page and "Working on it..." not in page
+    assert f'action="/app/{a["id"]}/' not in page  # no second Save while it runs
+    running.discard(a["id"])
+    assert "Working…" not in client.get(f"/app/{a['id']}").text
+
+
+def test_closing_the_store_stops_its_batch_task(setup):
+    s, _client, _ = setup
+
+    async def go():
+        async with driver.open_store(s) as store:
+            task = store._task
+        return task
+
+    task = asyncio.run(go())
+    assert task.done()  # stopped, not left for the garbage collector
+
+
 def test_files_come_from_state_artifacts_only(setup, home):
     _s, client, _ = setup
     assert client.get("/artifacts/resumes/x/r.pdf").content == PDF

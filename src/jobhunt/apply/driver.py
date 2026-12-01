@@ -17,6 +17,7 @@ Each run:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -64,7 +65,26 @@ async def open_store(services: Any) -> AsyncIterator[AsyncSqliteStore]:
         str(settings.paths.store_db), index=index
     ) as store:
         await store.setup()
-        yield store
+        try:
+            yield store
+        finally:
+            await _stop_batch_task(store)
+
+
+async def _stop_batch_task(store: Any) -> None:
+    """Stop the store's batching task before the store is dropped.
+
+    LEARN: LangGraph's async stores batch their reads and writes in a
+    background asyncio task. Nothing awaits it on close: the store's __del__
+    only cancels it, and the task is garbage-collected mid-cancel, which
+    asyncio reports as "Task was destroyed but it is pending!". Harmless, but
+    the console opens a store per page, so it said so in your terminal.
+    """
+    task = getattr(store, "_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
 
 @asynccontextmanager

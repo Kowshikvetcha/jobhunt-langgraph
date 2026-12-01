@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}#{{ app.id }} {{ app.title }}{% endblock %}
-{% block head %}{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block head %}{% if busy %}<meta http-equiv="refresh" content="3; url=/app/{{ app.id }}">{% endif %}{% endblock %}
 {% macro token_field() %}<input type="hidden" name="csrf" value="{{ token }}">{% endmacro %}
 {% block body %}
 <p class="muted"><a href="/">&larr; waiting for you</a> · #{{ app.id }} · {{ app.thread_id }}
@@ -9,10 +9,19 @@
 <p>{{ app.company }} · {{ app.location }} · <a href="{{ app.url }}" rel="noreferrer noopener" target="_blank">posting</a></p>
 
 {% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
-{% if busy %}<div class="msg">Working: this application is running right now. The page refreshes itself.</div>{% endif %}
+{% if busy and not working %}<div class="msg">Working: another process (the daily run?) is running this application. A decision made here is queued for it. The page refreshes itself.</div>{% endif %}
 {% for r in queued %}<div class="msg">A queued decision ({{ r.kind }}) waits for the daily run.</div>{% endfor %}
 
-{% if payload is none %}
+{% if working %}
+  {# ------------------------------- this console is resuming it: no forms #}
+  <div class="card">
+    <b>Working…</b>
+    <p>Your answers or decision are being applied: saved, then the form is filled in a
+      hidden browser and read back (usually 10–30 seconds). This page refreshes every
+      3 seconds and shows the next step when it is ready.</p>
+  </div>
+
+{% elif payload is none %}
   {# ---------------------------------------------------------- not waiting #}
   <div class="card">
     <b>{{ app.stage }}</b>{% if app.outcome %} · <span class="tag">{{ app.outcome }}</span>{% endif %}

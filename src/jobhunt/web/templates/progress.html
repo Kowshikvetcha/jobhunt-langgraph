@@ -1,70 +1,93 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Progress and mail{% endblock %}
 {% block body %}
-<h1>Progress</h1>
-<p class="muted">Where each job you applied to stands, from its mail (the tracker).</p>
-<table>
-  <tr><th>job</th><th>company</th><th>title</th><th>stage</th><th>since</th><th>mails</th></tr>
-  {% for r in rows %}
-  <tr><td>{{ r.job_id }}</td><td>{{ r.company }}</td><td>{{ r.title }}</td>
-      <td><span class="tag">{{ r.stage }}</span></td>
-      <td class="muted">{{ (r.stage_at or r.applied_at or "")[:10] }}</td><td>{{ r.mails }}</td></tr>
-  {% else %}
-  <tr><td colspan="6" class="muted">No applications sent yet.</td></tr>
-  {% endfor %}
-</table>
+<div class="top">
+  <div>
+    <p class="eyebrow">{{ ui.icon("mail") }} Progress &amp; mail</p>
+    <h1>After you applied: <span class="grad">what came back</span></h1>
+    <p class="sub">Where each job you applied to stands, from its mail (the tracker graph).</p>
+  </div>
+</div>
 
-<h2>Read new mail</h2>
-{% if gmail %}
-  <button id="track" class="primary">Run the tracker now</button>
-  <pre id="log" class="muted"></pre>
-  <script>
-    // Server-Sent Events: each line is one item from the tracker graph's astream().
-    document.getElementById("track").onclick = function () {
-      const log = document.getElementById("log");
-      this.disabled = true; log.textContent = "";
-      const es = new EventSource("/track/stream?csrf={{ token | urlencode }}");
-      es.onmessage = (e) => {
-        const d = JSON.parse(e.data);
-        let line = d.step;
-        if (d.step === "fetched") line = `read ${d.new} new message(s)`;
-        else if (d.step === "screened") line = `${d.ignored} not about an application, ${d.to_sort} to sort`;
-        else if (d.step === "sorted_one") line = `  ${d.category || d.status}  ${d.id}` + (d.why ? `  (${d.why})` : "");
-        else if (d.step === "done") line = `done: ${d.matched} matched, ${d.unmatched.length} not matched`;
-        else if (d.step === "error") line = `stopped: ${d.error}`;
-        log.textContent += line + "\n";
-      };
-      es.addEventListener("end", () => { es.close(); location.reload(); });
-      es.onerror = () => { es.close(); };
-    };
-  </script>
-{% else %}
-  <p class="muted">No Gmail token: set <code>[gmail] token_path</code> in data/preferences.toml.</p>
-{% endif %}
+{% call ui.hint() %}How many sent jobs are at each stage. <b>applied</b>: sent, no email yet ·
+  <b>confirmation</b>: the company's thank-you email arrived · <b>assessment</b>, <b>interview</b>,
+  <b>offer</b>, <b>rejection</b>: what the company's latest email said.{% endcall %}
+<div class="stage-row">
+  {% for s in ("applied", "confirmation", "assessment", "interview", "offer", "rejection") %}
+  <div class="stage-card tone-{{ STAGE_TONES[s] }} reveal"><b>{{ stages.get(s, 0) }}</b><span>{{ s }}</span></div>
+  {% endfor %}
+</div>
+
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2>Jobs you applied to</h2><span class="meta">{{ rows | length }} job(s)</span></div>
+  {% call ui.hint() %}Each job you sent, its latest stage, when that changed, and how many emails are tied to it.{% endcall %}
+  {% if rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>job</th><th>stage</th><th class="hide-sm">since</th><th class="num">mails</th><th class="hide-sm">id</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr><td><span class="t-title">{{ r.title }}</span><span class="t-sub">{{ r.company }}</span></td>
+        <td>{{ ui.chip(r.stage, STAGE_TONES.get(r.stage, "dim")) }}</td>
+        <td class="hide-sm muted small nowrap">{{ ui.when(r.stage_at or r.applied_at) }}</td>
+        <td class="num mono">{{ r.mails }}</td>
+        <td class="hide-sm mono small dim">{{ r.job_id }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <div class="panel-body-pad">{{ ui.empty("send", "No applications sent yet.") }}</div>
+  {% endif %}
+</section>
+
+<section class="panel section-gap">
+  <div class="panel-h"><h2>Read new mail</h2><span class="meta">rules first, then the LLM a few emails per call</span></div>
+  {% call ui.hint() %}Checks your Gmail now (the daily run also does this). Rules drop mail that isn't about
+    an application, a model sorts the rest, and code ties each email to its job. You watch it live below.{% endcall %}
+  {% if gmail %}
+    <button id="track" class="btn btn-primary" type="button" data-stream="/track/stream?csrf={{ token | urlencode }}">{{ ui.icon("play") }} Run the tracker now</button>
+    <div class="terminal"><div class="term-h"><i></i><i></i><i></i><span>tracker · graph.astream() over SSE</span></div><pre id="log"></pre></div>
+  {% else %}
+    <p class="muted">No Gmail token: set <code>[gmail] token_path</code> in data/preferences.toml.</p>
+  {% endif %}
+</section>
 
 {% if unmatched %}
-<h2>Mail not tied to a job</h2>
-<table>
-  <tr><th>received</th><th>category</th><th>company / subject</th><th>why</th><th>tie it to job id</th></tr>
-  {% for m in unmatched %}
-  <tr><td class="muted">{{ m.received_at[:10] }}</td><td><span class="tag">{{ m.category }}</span></td>
-      <td>{{ m.company or m.subject }}</td><td class="muted">{{ m.reason or "" }}</td>
-      <td><form method="post" action="/mail/{{ m.id }}/link" class="inline">
-            <input type="hidden" name="csrf" value="{{ token }}">
-            <input type="text" name="job_id" placeholder="job id"> <button>Link</button></form></td></tr>
-  {% endfor %}
-</table>
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2>Mail not tied to a job</h2><span class="meta">tie one by its job id</span></div>
+  {% call ui.hint() %}Job emails it couldn't match to one of your applications (for example, the company has
+    several). Type the job id (shown on the right of "Jobs you applied to") and press Link.{% endcall %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>received</th><th>category</th><th>company / subject</th><th class="hide-sm">why</th><th>tie it to job id</th></tr></thead>
+    <tbody>
+    {% for m in unmatched %}
+    <tr><td class="muted small nowrap">{{ ui.when(m.received_at) }}</td><td>{{ ui.chip(m.category, MAIL_TONES.get(m.category, "dim")) }}</td>
+        <td>{{ m.company or m.subject }}</td><td class="hide-sm muted small">{{ m.reason or "" }}</td>
+        <td><form method="post" action="/mail/{{ m.id }}/link" class="inline">
+              <input type="hidden" name="csrf" value="{{ token }}">
+              <input type="text" name="job_id" placeholder="job id" aria-label="job id"> <button class="btn btn-sm">{{ ui.icon("link") }} Link</button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
 {% endif %}
 
-<h2>Recent mail</h2>
-<table>
-  <tr><th>received</th><th>category</th><th>company / subject</th><th>quote</th><th>job</th></tr>
-  {% for m in recent %}
-  <tr><td class="muted">{{ m.received_at[:10] }}</td><td><span class="tag">{{ m.category }}</span></td>
-      <td>{{ m.company or m.subject }}</td><td class="muted">{{ (m.evidence or "")[:120] }}</td>
-      <td>{{ m.job_id or "" }}</td></tr>
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2>Recent mail</h2></div>
+  {% call ui.hint() %}The latest application emails, how each was sorted, and the line from the email that decided it.{% endcall %}
+  {% if recent %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>received</th><th>category</th><th>company / subject</th><th class="hide-sm">quote</th><th class="hide-sm">job</th></tr></thead>
+    <tbody>
+    {% for m in recent %}
+    <tr><td class="muted small nowrap">{{ ui.when(m.received_at) }}</td><td>{{ ui.chip(m.category, MAIL_TONES.get(m.category, "dim")) }}</td>
+        <td>{{ m.company or m.subject }}</td><td class="hide-sm muted small">{{ (m.evidence or "")[:120] }}</td>
+        <td class="hide-sm mono small dim">{{ m.job_id or "" }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
   {% else %}
-  <tr><td colspan="5" class="muted">Nothing yet.</td></tr>
-  {% endfor %}
-</table>
+  <div class="panel-body-pad">{{ ui.empty("mail", "Nothing yet.") }}</div>
+  {% endif %}
+</section>
 {% endblock %}

@@ -181,10 +181,21 @@ async def start(
     services: Any, graph: Any, job_id: str, mode: str = "dry_run", *, http: Any = None
 ) -> dict[str, Any]:
     """New attempt -> new thread "job:<id>:<n>"; runs until the first pause or the end."""
-    app = await asyncio.to_thread(services.applications.create, job_id, mode, GRAPH_VERSION)
-    return await _run(
-        services, graph, app, {"job_id": job_id, "mode": mode, "application_id": app["id"]}, http
-    )
+    app = await open_attempt(services, job_id, mode)
+    return await run_attempt(services, graph, app, http=http)
+
+
+async def open_attempt(services: Any, job_id: str, mode: str = "dry_run") -> dict[str, Any]:
+    """The applications row for a new attempt (raises AlreadyOpen). The console
+    creates it first, so it can show the new #id while the thread runs."""
+    return await asyncio.to_thread(services.applications.create, job_id, mode, GRAPH_VERSION)
+
+
+async def run_attempt(services: Any, graph: Any, app: dict[str, Any], *,
+                      http: Any = None) -> dict[str, Any]:  # fmt: skip
+    """Run a new attempt's thread until its first pause or the end."""
+    inputs = {"job_id": app["job_id"], "mode": app["mode"], "application_id": app["id"]}
+    return await _run(services, graph, app, inputs, http)
 
 
 async def waiting_payload(graph: Any, app: dict[str, Any]) -> dict[str, Any]:

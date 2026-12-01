@@ -1,20 +1,47 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Applications{% endblock %}
 {% block body %}
-<h1>Applications</h1>
-<table>
-  <tr><th>#</th><th>stage</th><th>waits for / outcome</th><th>job</th><th>company</th><th>fit</th><th>updated</th></tr>
-  {% for a in rows %}
-  <tr>
-    <td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td>
-    <td>{{ a.stage }}</td>
-    <td><span class="tag">{{ a.waiting_kind if a.stage == "waiting" else (a.outcome or "") }}</span></td>
-    <td>{{ a.title }}</td><td>{{ a.company }}</td>
-    <td>{{ a.fit_score if a.fit_score is not none else "" }}</td>
-    <td class="muted">{{ a.updated_at[:16] | replace("T", " ") }}</td>
-  </tr>
+<div class="top">
+  <div>
+    <p class="eyebrow">{{ ui.icon("layers") }} Applications</p>
+    <h1>Every <span class="grad">application</span></h1>
+    <p class="sub">One row per attempt: sent, waiting for you, or ended without sending.</p>
+  </div>
+</div>
+
+<section class="panel flush" data-filterable>
+  <div class="toolbar">
+    <div class="filters" role="group" aria-label="Show">
+      <button class="filter" type="button" data-filter="all" aria-pressed="true">All <span class="n">{{ rows | length }}</span></button>
+      {% for key, (label, tone) in BUCKETS.items() if counts[key] %}
+      <button class="filter tone-{{ tone }}" type="button" data-filter="{{ key }}" aria-pressed="false">{{ label }} <span class="n">{{ counts[key] }}</span></button>
+      {% endfor %}
+    </div>
+    <label class="search">{{ ui.icon("search") }}<input type="search" data-search placeholder="Search title or company  ( / )" aria-label="Search"></label>
+  </div>
+  <div class="panel-body-pad section-gap">{% call ui.hint() %}One row per <b>attempt</b>: a job tried twice has two rows. <b>LIVE</b> is sent
+    when you approve; <b>DRY RUN</b> is practice, filled and checked but never sent. <b>Fit</b> is triage's
+    match score out of 100. Click a row to open it.{% endcall %}</div>
+  {% if rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>#</th><th>state</th><th>job</th><th class="hide-sm">fit</th><th class="hide-sm">mode</th><th class="hide-sm">updated</th></tr></thead>
+    <tbody>
+    {% for a in rows %}
+    <tr data-bucket="{{ a.bucket }}" data-text="{{ a.title }} {{ a.company }} {{ a.outcome or '' }} {{ a.waiting_kind or '' }}">
+      <td><a class="id" href="/app/{{ a.id }}">#{{ a.id }}</a></td>
+      <td>{{ ui.status(a) }}</td>
+      <td><a class="t-title" href="/app/{{ a.id }}">{{ a.title }}</a><span class="t-sub">{{ a.company }}{% if a.location %} · {{ a.location }}{% endif %}</span></td>
+      <td class="hide-sm">{{ ui.fit(a.fit_score) }}</td>
+      <td class="hide-sm">{{ ui.mode(a.mode) }}</td>
+      <td class="hide-sm muted small nowrap">{{ ui.when(a.updated_at) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="no-match">No application matches.</div>
   {% else %}
-  <tr><td colspan="7">No applications yet (<code>jobhunt apply --top 3</code>, or the daily run).</td></tr>
-  {% endfor %}
-</table>
+  <div class="panel-body-pad section-gap">{{ ui.empty("layers", "No applications yet: the daily run starts them, or jobhunt apply --top 3.") }}</div>
+  {% endif %}
+</section>
 {% endblock %}

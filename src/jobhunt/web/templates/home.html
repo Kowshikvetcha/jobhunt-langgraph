@@ -1,62 +1,216 @@
 {% extends "base.html" %}
-{% block title %}Waiting for you{% endblock %}
+{% import "_ui.html" as ui %}
+{% block title %}Overview{% endblock %}
 {% block body %}
-<h1>Waiting for you</h1>
-{% if status %}
-  <p class="muted">Last daily run {{ status.finished[:16] | replace("T", " ") }} UTC:
-    {% if status.ok %}<span class="ok">no problems</span>{% else %}
-    <span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}
-    · <a href="/run">details</a></p>
-{% else %}
-  <p class="muted">No daily run yet (<code>jobhunt run</code>).</p>
-{% endif %}
+<div class="top">
+  <div>
+    <p class="eyebrow">{{ ui.icon("spark") }} Overview</p>
+    <h1>Your job hunt, <span class="grad">at a glance</span></h1>
+    <p class="sub">What was sent, what waits for you, and what hasn't been applied to yet.</p>
+  </div>
+  {% if status %}
+    <a class="pulse-pill" href="/run"><span class="dot live {{ 'tone-ok' if status.ok else 'tone-bad' }}"></span>
+      Daily run {{ ui.when(status.finished) }} ·
+      {% if status.ok %}<span class="ok">no problems</span>{% else %}<span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}</a>
+  {% else %}
+    <span class="pulse-pill"><span class="dot tone-dim"></span>No daily run yet: <code>jobhunt run</code></span>
+  {% endif %}
+</div>
 
-{% if waiting %}
-<table>
-  <tr><th>#</th><th>waits for</th><th>job</th><th>company</th><th>since</th><th>mode</th></tr>
-  {% for a in waiting %}
-  <tr>
-    <td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td>
-    <td><span class="tag">{{ a.waiting_kind }}</span></td>
-    <td><a href="/app/{{ a.id }}">{{ a.title }}</a></td>
-    <td>{{ a.company }}</td>
-    <td class="muted">{{ (a.waiting_since or "")[:16] | replace("T", " ") }}</td>
-    <td>{% if a.mode == "live" %}<b class="bad">live</b>{% else %}<span class="muted">dry run</span>{% endif %}</td>
-  </tr>
-  {% endfor %}
-</table>
-{% else %}
-<p>Nothing waits for you.</p>
-{% endif %}
+{# ------------------------------------------------------------------ tiles #}
+{% set b = o.buckets %}
+<div class="kpis">
+  <a class="kpi tone-ok reveal" href="/progress">
+    <div class="k-head"><span class="k-icon">{{ ui.icon("send") }}</span>Sent</div>
+    <div class="k-val">{{ b.sent }}</div>
+    <div class="k-sub">of <b>{{ o.applications }}</b> jobs started</div>
+    <div class="k-hint">Applications that reached the company.</div>
+  </a>
+  <a class="kpi tone-warn reveal" href="#waiting">
+    <div class="k-head"><span class="k-icon">{{ ui.icon("hourglass") }}</span>Waiting for you</div>
+    <div class="k-val">{{ waiting | length }}</div>
+    <div class="k-sub">{% if waiting %}decisions to make{% else %}nothing to decide{% endif %}</div>
+    <div class="k-hint">Applications paused until you decide something.</div>
+  </a>
+  <a class="kpi tone-cyan reveal" href="/jobs">
+    <div class="k-head"><span class="k-icon">{{ ui.icon("target") }}</span>Not applied yet</div>
+    <div class="k-val">{{ o.not_applied }}</div>
+    <div class="k-sub"><b>{{ o.open_qualified }}</b> qualified · <b>{{ o.open_needs_me }}</b> yours to decide</div>
+    <div class="k-hint">Good jobs nobody has started. Qualified ones go to the daily run.</div>
+  </a>
+  <a class="kpi tone-violet reveal" href="/apps?show=dry_run">
+    <div class="k-head"><span class="k-icon">{{ ui.icon("ban") }}</span>Ended, not sent</div>
+    <div class="k-val">{{ b.dry_run + b.declined + b.other }}</div>
+    <div class="k-sub"><b>{{ b.dry_run }}</b> dry run · <b>{{ b.declined }}</b> declined · <b>{{ b.other }}</b> other</div>
+    <div class="k-hint">Started but never sent: practice runs, ones you rejected, closed postings.</div>
+  </a>
+  <a class="kpi tone-pink reveal" href="/progress">
+    <div class="k-head"><span class="k-icon">{{ ui.icon("reply") }}</span>Replies</div>
+    <div class="k-val">{{ o.replies }}</div>
+    <div class="k-sub"><b>{{ o.talks }}</b> interview / assessment / offer</div>
+    <div class="k-hint">Company emails beyond "we received your application".</div>
+  </a>
+</div>
+
+{# --------------------------------------------------- applied vs not + funnel #}
+<div class="grid grid-main">
+  <section class="panel glow">
+    <div class="panel-h"><h2>Applied vs not</h2><span class="meta">by job: kept by triage or started</span></div>
+    {% call ui.hint() %}Every job worth applying to sits in exactly one slice: sent, waiting for you,
+      practice only (dry run), declined, or not started yet. Hover a slice for its count.{% endcall %}
+    <div class="ring-box">
+      <div class="ring">
+        <svg viewBox="0 0 42 42" role="img" aria-label="Applications by state">
+          <circle class="track" cx="21" cy="21" r="15.9155"/>
+          {% for s in o.ring if s.dash %}
+          <circle class="seg tone-{{ s.tone }}" cx="21" cy="21" r="15.9155" stroke-dasharray="{{ s.dash }}" stroke-dashoffset="{{ s.offset }}"><title>{{ s.label }}: {{ s.n }}</title></circle>
+          {% endfor %}
+        </svg>
+        <div class="center"><b>{{ o.ring_total }}</b><span>jobs</span></div>
+      </div>
+      <ul class="legend">
+        {% for s in o.ring %}
+        <li class="tone-{{ s.tone }}{% if not s.n %} zero{% endif %}"><span class="sw"></span><span>{{ s.label }}</span>
+          <span class="n">{{ s.n }}</span><span class="p">{{ s.pct }}%</span></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2>Funnel</h2><span class="meta">log scale</span></div>
+    {% call ui.hint() %}How many jobs survive each step, from every posting found to a reply.
+      The bars are squeezed (log scale) so small numbers stay visible: read the numbers, not the lengths.{% endcall %}
+    <div class="funnel">
+      {% for f in o.funnel %}
+      <div class="f-row">
+        <div class="f-label">{{ f.label }}{% if f.rate %}<span class="f-rate">{{ f.rate }} of the step before</span>{% endif %}</div>
+        <svg class="f-bar" viewBox="0 0 100 12" preserveAspectRatio="none" aria-hidden="true">
+          <rect class="bg-bar" width="100" height="12" rx="6"/>{% if f.w %}<rect class="fg-bar" width="{{ f.w }}" height="12" rx="6"/>{% endif %}</svg>
+        <div class="f-num">{{ "{:,}".format(f.n) }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="panel-h section-gap"><h2>Started today</h2><span class="meta">daily caps</span></div>
+    {% call ui.hint() %}Applications begun today against the daily limit. Once a limit is reached,
+      the daily run starts no more of that kind until tomorrow.{% endcall %}
+    <div class="meters">
+      {% for m in o.meters %}
+      <div><div class="meter-h"><span>{{ m.label }}</span><b>{{ m.n }} / {{ m.cap }}</b></div>
+        {{ ui.bar(m.w, "warn" if m.n >= m.cap and m.cap else "cyan") }}</div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+{# --------------------------------------------------------- waiting for you #}
+<section class="panel flush section-gap" id="waiting">
+  <div class="panel-h"><h2>Waiting for you</h2><span class="meta">{{ waiting | length }} paused application(s)</span></div>
+  {% call ui.hint() %}Your to-do list. The label says what each one needs: <b>review</b> apply to it or not ·
+    <b>questions</b> answer what it couldn't · <b>approve</b> check the filled form and résumé ·
+    <b>handoff</b> apply by hand on the site · <b>check_sent</b> tell it whether the send went through.{% endcall %}
+  {% if waiting %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>#</th><th>waits for</th><th>job</th><th class="hide-sm">fit</th><th class="hide-sm">since</th><th>mode</th><th></th></tr></thead>
+    <tbody>
+    {% for a in waiting %}
+    <tr>
+      <td><a class="id" href="/app/{{ a.id }}">#{{ a.id }}</a></td>
+      <td>{{ ui.chip(a.waiting_kind, "warn") }}</td>
+      <td><a class="t-title" href="/app/{{ a.id }}">{{ a.title }}</a><span class="t-sub">{{ a.company }}</span></td>
+      <td class="hide-sm">{{ ui.fit(a.fit_score) }}</td>
+      <td class="hide-sm muted small">{{ ui.when(a.waiting_since) }}</td>
+      <td>{{ ui.mode(a.mode) }}</td>
+      <td class="right"><a class="btn btn-sm" href="/app/{{ a.id }}">Open {{ ui.icon("arrow") }}</a></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <div class="panel-body-pad">{{ ui.empty("check", "Nothing waits for you.") }}</div>
+  {% endif %}
+</section>
 
 {% if stuck %}
-<h2>Stopped on an error</h2>
-<table>
-  {% for a in stuck %}
-  <tr><td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td><td>{{ a.job_id }}</td>
-      <td class="bad">{{ (a.last_error or "")[:160] }}</td></tr>
-  {% endfor %}
-</table>
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2 class="bad">Stopped on an error</h2><span class="meta">open one to continue it</span></div>
+  {% call ui.hint() %}Applications that crashed part-way. Open one and press "Continue": it picks up
+    from its last saved step, nothing is redone or sent twice.{% endcall %}
+  <div class="table-wrap"><table><tbody>
+    {% for a in stuck %}
+    <tr><td><a class="id" href="/app/{{ a.id }}">#{{ a.id }}</a></td><td class="mono small">{{ a.job_id }}</td>
+        <td class="bad small">{{ (a.last_error or "")[:160] }}</td></tr>
+    {% endfor %}
+  </tbody></table></div>
+</section>
 {% endif %}
 
 {% if queued %}
-<h2>Queued decisions</h2>
-<p class="muted">Made while the daily run was busy with that application; the run applies them.</p>
-<table>
-  {% for r in queued %}
-  <tr><td><a href="/app/{{ r.application_id }}">#{{ r.application_id }}</a></td><td>{{ r.kind }}</td>
-      <td class="muted">{{ r.created_at[:16] | replace("T", " ") }}</td></tr>
-  {% endfor %}
-</table>
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2>Queued decisions</h2><span class="meta">made while the daily run was busy; it applies them</span></div>
+  {% call ui.hint() %}Decisions you made while the daily run was working on that application. They are
+    saved here and applied by the run; a live send is never queued.{% endcall %}
+  <div class="table-wrap"><table><tbody>
+    {% for r in queued %}
+    <tr><td><a class="id" href="/app/{{ r.application_id }}">#{{ r.application_id }}</a></td><td>{{ ui.chip(r.kind, "info") }}</td>
+        <td class="muted small">{{ ui.when(r.created_at) }}</td></tr>
+    {% endfor %}
+  </tbody></table></div>
+</section>
 {% endif %}
 
-{% if recent %}
-<h2>Recently ended</h2>
-<table>
-  {% for a in recent %}
-  <tr><td><a href="/app/{{ a.id }}">#{{ a.id }}</a></td><td>{{ a.title }}</td><td>{{ a.company }}</td>
-      <td><span class="tag">{{ a.outcome }}</span></td></tr>
-  {% endfor %}
-</table>
-{% endif %}
+{# ------------------------------------------------------------------ board #}
+<div class="board">
+  <section class="panel lane tone-cyan">
+    <div class="lane-h"><h2>{{ ui.icon("target") }} Not applied yet</h2><span class="n">{{ o.not_applied }}</span></div>
+    {% call ui.hint() %}The best-fit jobs nobody has started; the number is the fit score. Click one to apply.{% endcall %}
+    <div class="items">
+      {% for j in next_up %}
+      {% set v = VERDICTS[j.verdict] %}
+      <a class="item tone-{{ v[1] }}" href="/jobs?q={{ j.job_id | urlencode }}" title="Open it in the list, with its Apply button">
+        <span class="i-title">{{ j.title }}</span>
+        <span class="i-side">{{ ui.fit(j.fit_score) }}</span>
+        <span class="i-sub">{{ j.company }} · {{ v[0] }}</span>
+      </a>
+      {% else %}
+      {{ ui.empty("target", "Every job triage kept has an application.") }}
+      {% endfor %}
+    </div>
+    {% if o.not_applied > next_up | length %}<div class="actions"><a class="more" href="/jobs">All {{ o.not_applied }} {{ ui.icon("arrow") }}</a></div>{% endif %}
+  </section>
+
+  <section class="panel lane tone-ok">
+    <div class="lane-h"><h2>{{ ui.icon("send") }} Sent</h2><span class="n">{{ b.sent }}</span></div>
+    {% call ui.hint() %}Sent applications and their latest status from the company's email.{% endcall %}
+    <div class="items">
+      {% for r in sent %}
+      <a class="item tone-{{ STAGE_TONES.get(r.stage, 'ok') }}" href="/progress">
+        <span class="i-title">{{ r.title }}</span>
+        <span class="i-side">{{ ui.chip(r.stage, STAGE_TONES.get(r.stage, "ok")) }}</span>
+        <span class="i-sub">{{ r.company }}{% if r.applied_at %} · {{ ui.when(r.applied_at) }}{% endif %}</span>
+      </a>
+      {% else %}
+      {{ ui.empty("send", "Nothing sent yet.") }}
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="panel lane tone-violet">
+    <div class="lane-h"><h2>{{ ui.icon("ban") }} Recently ended</h2><span class="n">{{ recent | length }}</span></div>
+    {% call ui.hint() %}The last applications that finished, sent or not.{% endcall %}
+    <div class="items">
+      {% for a in recent %}
+      {% set bk = bucket(a.stage, a.outcome) %}
+      <a class="item tone-{{ BUCKETS[bk][1] }}" href="/app/{{ a.id }}">
+        <span class="i-title">{{ a.title }}</span>
+        <span class="i-side">{{ ui.status(a) }}</span>
+        <span class="i-sub">#{{ a.id }} · {{ a.company }}</span>
+      </a>
+      {% else %}
+      {{ ui.empty("layers", "No application has ended yet.") }}
+      {% endfor %}
+    </div>
+    <div class="actions"><a class="more" href="/apps">All applications {{ ui.icon("arrow") }}</a></div>
+  </section>
+</div>
 {% endblock %}

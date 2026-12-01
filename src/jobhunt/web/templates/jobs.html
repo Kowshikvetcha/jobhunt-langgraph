@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Not applied{% endblock %}
+{% block body %}
+{% set n_q = rows | selectattr("verdict", "equalto", "qualified") | list | length %}
+<div class="top">
+  <div>
+    <p class="eyebrow">{{ ui.icon("target") }} Not applied</p>
+    <h1>Kept by triage, <span class="grad">not applied yet</span></h1>
+    <p class="sub">Press <b>Apply</b> on any job to start its application now, or leave qualified
+      ones to the daily run.</p>
+  </div>
+</div>
+{% if msg %}{{ ui.flash(msg, "warn", "alert") }}{% endif %}
+{% if not submit_on %}{{ ui.flash("Sending is switched off ([submit] enabled = false in data/preferences.toml): Apply prepares everything, but nothing can be sent until you switch it on.", "warn", "alert") }}{% endif %}
+
+<section class="panel flush" data-filterable>
+  <div class="toolbar">
+    <div class="filters" role="group" aria-label="Show">
+      <button class="filter" type="button" data-filter="all" aria-pressed="true">All <span class="n">{{ rows | length }}</span></button>
+      <button class="filter tone-cyan" type="button" data-filter="qualified" aria-pressed="false">Qualified <span class="n">{{ n_q }}</span></button>
+      <button class="filter tone-amber" type="button" data-filter="needs_me" aria-pressed="false">Yours to decide <span class="n">{{ rows | length - n_q }}</span></button>
+    </div>
+    <label class="search">{{ ui.icon("search") }}<input type="search" data-search placeholder="Search title, company, place  ( / )" aria-label="Search"></label>
+  </div>
+  <div class="panel-body-pad section-gap">{% call ui.hint() %}<b>Apply</b> prepares a real application: it tailors your résumé,
+    fills the form and stops for your approval. Nothing is sent until you approve, tick "send it" and type the
+    company's name. <b>Dry run</b> does the same as practice and never sends. <b>Qualified</b> jobs are also
+    started by the daily run; <b>yours to decide</b> means triage wasn't sure (the grey code says why), so it first
+    asks whether to go on. Click a title to read the posting.{% endcall %}</div>
+  {% if rows %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>fit</th><th>job</th><th>triage</th><th class="hide-sm hide-md">channel</th><th class="hide-sm hide-md">found</th><th>apply</th></tr></thead>
+    <tbody>
+    {% for j in rows %}
+    {% set v = VERDICTS[j.verdict] %}
+    <tr data-bucket="{{ j.verdict }}" data-text="{{ j.title }} {{ j.company }} {{ j.location or '' }} {{ j.job_id }}">
+      <td>{{ ui.fit(j.fit_score) }}</td>
+      <td class="col-job"><a class="t-title" href="{{ j.url }}" target="_blank" rel="noreferrer noopener">{{ j.title }}</a>
+          <span class="t-sub">{{ j.company }}{% if j.location %} · {{ j.location }}{% endif %}</span></td>
+      <td>{{ ui.chip(v[0], v[1]) }}{% if j.verdict == "needs_me" and j.reason_code %}<div class="dim small mono">{{ j.reason_code }}</div>{% endif %}</td>
+      <td class="hide-sm hide-md">{{ ui.chip(j.channel, "info" if j.channel == "naukri" else "dim") }}</td>
+      <td class="hide-sm hide-md muted small nowrap">{{ ui.when(j.first_seen) }}</td>
+      <td class="nowrap apply-cell">{{ ui.apply_form(j.job_id, token) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="no-match">No job matches.</div>
+  {% else %}
+  <div class="panel-body-pad section-gap">{{ ui.empty("target", "Every job triage kept has an application.") }}</div>
+  {% endif %}
+</section>
+{% endblock %}

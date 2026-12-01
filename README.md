@@ -116,7 +116,7 @@ uv run jobhunt init                      # creates data/, state/, .env and the d
 uv run pre-commit install                # blocks personal data from commits
 uv run jobhunt doctor                    # checks Python, .env, models, storage, boards, privacy
 uv run jobhunt run                       # the daily run: every step in order, never submits
-uv run jobhunt console --open            # decide in the browser: http://127.0.0.1:8765
+uv run jobhunt console --open            # dashboard + every decision: http://127.0.0.1:8765
 uv run jobhunt schedule                  # the Windows task that runs it daily (prints the command)
 ```
 

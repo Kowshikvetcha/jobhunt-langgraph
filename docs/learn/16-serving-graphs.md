@@ -110,7 +110,41 @@ the console:
   subjects come from the internet;
 - serves **files from state/artifacts only** (no `..`);
 - asks for a live submit the same two acts as the CLI: tick "send it" and
-  type the company name.
+  type the company name;
+- sends a **Content-Security-Policy** with every page (added with the
+  redesign, ADR-044): `script-src 'self'; style-src 'self'` and no
+  `'unsafe-inline'`, so even a title that slipped past escaping could not run
+  script. That is why the pages have no `<script>` blocks, `style=""` or
+  `onclick=`: the one script and one stylesheet come from `/static`.
+
+### 6b. A dashboard without a front-end framework (ADR-044)
+
+The console's look after the first live day: an Overview of what is applied
+and what is not, a "not applied" list, a sidebar shell, a dark glass design.
+It is still FastAPI + Jinja2, with three ideas worth knowing:
+
+- **A view model between SQL and HTML.** `ApplicationStore.overview()` returns
+  raw counts in one read; `web/view.py` turns them into what the page draws
+  (which bucket an application is in, a ring's segments, log-scaled funnel
+  bars). Templates only loop and print, and the arithmetic has unit tests on
+  plain dicts (`tests/test_console_view.py`).
+- **Charts as server-side SVG.** A ring whose circumference is 100
+  (`r = 15.9155`) makes each segment's `stroke-dasharray` its percentage and
+  its `stroke-dashoffset` where the one before ended. SVG *attributes* are
+  not inline style, so the CSP allows them; no chart library is loaded.
+- **Progressive enhancement.** Every form and link works with the script off.
+  `console.js` only adds filters, search, relative times, the tracker's live
+  log and a guard that keeps "Approve and send" disabled until both acts are
+  done (the server checks them again).
+
+Counting is **by job** on the Overview (its latest attempt: a job tried twice
+counts once) and **by attempt** on the Applications page.
+
+**Starting a thread from a button.** `POST /job/start` does in two parts what
+`driver.start` does in one: `open_attempt` writes the applications row (so the
+redirect can name the new `#id` straight away), and a background task calls
+`run_attempt`, which runs the new thread until its first `interrupt()`. The
+page shows "Working…" from the click until that pause, exactly like a resume.
 
 ### 7. Scheduling on Windows
 
@@ -128,8 +162,10 @@ Windows toast says what needs you (`core/notify.py`, `scripts/notify.ps1`).
 | [runner.py](../../src/jobhunt/runner.py) | `STEPS`, `_one` (time limit, errors as data), `run_daily` (lock, status, toast), `chrome_ready` |
 | [apply/driver.py](../../src/jobhunt/apply/driver.py) | `apply_request`, `LiveNeedsYou` |
 | [core/applications.py](../../src/jobhunt/core/applications.py) | per-channel caps (`opened_today_by_channel`, `candidates(channel=)`), `stuck`, the request queue |
-| [web/app.py](../../src/jobhunt/web/app.py) | `local_only`, `checked_form`, `resume_later` (background task, queue on Busy), `/track/stream` (SSE) |
-| [web/templates/app.html](../../src/jobhunt/web/templates/app.html) | one page per kind of pause |
+| [web/app.py](../../src/jobhunt/web/app.py) | `local_only` (Host check + CSP), `checked_form`, `resume_later` (background task, queue on Busy), `/track/stream` (SSE) |
+| [web/view.py](../../src/jobhunt/web/view.py) | the view model: `bucket`, `donut`, `log_width`, `overview`, `steps` |
+| [web/templates/app.html](../../src/jobhunt/web/templates/app.html) | one page per kind of pause, with a stepper |
+| [web/templates/_ui.html](../../src/jobhunt/web/templates/_ui.html), [web/static/](../../src/jobhunt/web/static/) | shared macros and icon sprite; the design system (`console.css`) and the page script (`console.js`) |
 | [cli.py](../../src/jobhunt/cli.py) | `run`, `console`, `schedule` |
 | [scripts/jobhunt_daily.cmd](../../scripts/jobhunt_daily.cmd), [scripts/notify.ps1](../../scripts/notify.ps1) | the scheduled task's wrapper; the toast |
 | [tests/test_runner.py](../../tests/test_runner.py), [tests/test_console.py](../../tests/test_console.py) | the run's steps, caps, failures, lock, queue; every page, every decision, the safety checks, SSE |
@@ -166,7 +202,7 @@ uv run jobhunt run --step discover --step triage   # two steps only
 uv run jobhunt run                                 # the whole day (never submits)
 uv run jobhunt console --open                      # http://127.0.0.1:8765
 uv run jobhunt schedule                            # the schtasks line to install it
-uv run pytest tests/test_runner.py tests/test_console.py -v
+uv run pytest tests/test_runner.py tests/test_console.py tests/test_console_view.py -v
 ```
 
 Experiments:
@@ -182,3 +218,7 @@ Experiments:
 3. Queue a live approval by hand (`queue_request(..., "decide", {"decision":
    "approve"})`) and run `jobhunt run --step requests`. What does the request's
    `result` say?
+4. Add `<script>console.log("inline")</script>` to `templates/home.html`,
+   reload the console and open the browser's developer console. What stops
+   it, and which header says so? Which test in `tests/test_console_view.py`
+   fails? Take it out again.

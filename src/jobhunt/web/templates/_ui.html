@@ -1,0 +1,98 @@
+{# Shared pieces for every page (ADR-044). Import with:
+     {% import "_ui.html" as ui %}
+   Icons are one inline SVG sprite (base.html draws it once); <use> picks one. #}
+
+{% macro sprite() -%}
+<svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <defs>
+    <linearGradient id="accent-grad" x1="0" x2="1" y1="0" y2="0">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset=".55" stop-color="#818cf8"/><stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+  </defs>
+  {% set g = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"' %}
+  <symbol id="i-grid" {{ g | safe }}><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+  <symbol id="i-layers" {{ g | safe }}><path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></symbol>
+  <symbol id="i-target" {{ g | safe }}><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></symbol>
+  <symbol id="i-mail" {{ g | safe }}><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m22 7-10 6L2 7"/></symbol>
+  <symbol id="i-activity" {{ g | safe }}><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-send" {{ g | safe }}><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></symbol>
+  <symbol id="i-hourglass" {{ g | safe }}><path d="M6 2h12M6 22h12M7 2v4l5 6-5 6v4M17 2v4l-5 6 5 6v4"/></symbol>
+  <symbol id="i-ban" {{ g | safe }}><circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/></symbol>
+  <symbol id="i-reply" {{ g | safe }}><path d="M9 17 4 12l5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></symbol>
+  <symbol id="i-check" {{ g | safe }}><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-x" {{ g | safe }}><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-alert" {{ g | safe }}><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+  <symbol id="i-info" {{ g | safe }}><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+  <symbol id="i-zap" {{ g | safe }}><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></symbol>
+  <symbol id="i-arrow" {{ g | safe }}><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-search" {{ g | safe }}><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-external" {{ g | safe }}><path d="M15 3h6v6M10 14 21 3"/><path d="M18 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/></symbol>
+  <symbol id="i-file" {{ g | safe }}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-spark" {{ g | safe }}><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></symbol>
+  <symbol id="i-play" {{ g | safe }}><path d="m6 4 14 8-14 8z"/></symbol>
+  <symbol id="i-link" {{ g | safe }}><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+  <symbol id="i-copy" {{ g | safe }}><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+  <symbol id="i-shield" {{ g | safe }}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+</svg>
+{%- endmacro %}
+
+{% macro icon(name) -%}
+<svg class="ic" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{% macro navlink(href, key, ico, label, active, count=0) -%}
+<a href="{{ href }}"{% if key == active %} aria-current="page"{% endif %}>{{ icon(ico) }}<span class="label">{{ label }}</span>{% if count %}<span class="count">{{ count }}</span>{% endif %}</a>
+{%- endmacro %}
+
+{# a status pill: <span class="chip tone-ok">sent</span> (text right inside the tags) #}
+{% macro chip(text, tone="") -%}
+<span class="chip{% if tone %} tone-{{ tone }}{% endif %}">{{ text }}</span>
+{%- endmacro %}
+
+{% macro mode(m) -%}
+{% if m == "live" %}<span class="badge-live">LIVE</span>{% else %}<span class="badge-dry">DRY RUN</span>{% endif %}
+{%- endmacro %}
+
+{% macro bar(w, tone="cyan", h=8) -%}
+<svg class="bar tone-{{ tone }}" viewBox="0 0 100 {{ h }}" preserveAspectRatio="none" aria-hidden="true"><rect class="bg-bar" width="100" height="{{ h }}" rx="{{ h / 2 }}"/>{% if w %}<rect class="fg-bar" width="{{ w }}" height="{{ h }}" rx="{{ h / 2 }}"/>{% endif %}</svg>
+{%- endmacro %}
+
+{% macro fit(score) -%}
+{% if score is not none %}<span class="fit"><b>{{ score }}</b>{{ bar(score, "ok" if score >= 75 else ("cyan" if score >= 60 else "amber"), 4) }}</span>{% else %}<span class="dim">—</span>{% endif %}
+{%- endmacro %}
+
+{% macro when(iso) -%}
+{% if iso %}<time class="rel" datetime="{{ iso }}">{{ iso | when }}</time>{% endif %}
+{%- endmacro %}
+
+{# an application's state: waiting kind while it waits, else its outcome #}
+{% macro status(a) -%}
+{% set b = bucket(a.stage, a.outcome) %}
+{% if a.stage == "waiting" %}{{ chip(a.waiting_kind, "warn") }}{% elif a.stage == "running" %}{{ chip("running", "info") }}{% else %}{{ chip((a.outcome or a.stage) | replace("_", " "), BUCKETS[b][1]) }}{% endif %}
+{%- endmacro %}
+
+{% macro empty(ico, text) -%}
+<div class="empty">{{ icon(ico) }}<div>{{ text }}</div></div>
+{%- endmacro %}
+
+{# "Apply" on a job: starts an application (live = sent only after your
+   approval with "send it" and the company's name; dry run = never sent) #}
+{% macro apply_form(job_id, token, small=true) -%}
+<form method="post" action="/job/start" class="inline" data-once>
+  <input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="job_id" value="{{ job_id }}">
+  <button class="btn{% if small %} btn-sm{% endif %} btn-primary" name="mode" value="live"
+          title="Prepare a real application. It stops for your approval: nothing is sent until you approve, tick 'send it' and type the company's name.">{{ icon("send") }} Apply</button>
+  <button class="btn{% if small %} btn-sm{% endif %}" name="mode" value="dry_run"
+          title="Practice: tailor, fill and check everything, but never send.">Dry run</button>
+</form>
+{%- endmacro %}
+
+{# what a section is for, in one line; hidden by the sidebar's "Explanations" switch:
+     {% call ui.hint() %}Every job in one slice ...{% endcall %} #}
+{% macro hint() -%}
+<p class="hint">{{ icon("info") }}<span>{{ caller() }}</span></p>
+{%- endmacro %}
+
+{% macro flash(text, tone="cyan", ico="info") -%}
+<div class="flash tone-{{ tone }}" role="status">{{ icon(ico) }}<div>{{ text }}</div></div>
+{%- endmacro %}

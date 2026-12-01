@@ -1,33 +1,69 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 {% block title %}Daily run{% endblock %}
 {% block body %}
-<h1>Daily run</h1>
+<div class="top">
+  <div>
+    <p class="eyebrow">{{ ui.icon("activity") }} Daily run</p>
+    <h1>The <span class="grad">daily run</span></h1>
+    <p class="sub">discover → triage → continue → apply → requests → track. It prepares applications; it never sends one.</p>
+  </div>
+  {% if status %}
+  <span class="pulse-pill"><span class="dot live {{ 'tone-ok' if status.ok else 'tone-bad' }}"></span>
+    {% if status.ok %}<span class="ok">no problems</span>{% else %}<span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}</span>
+  {% endif %}
+</div>
+
 {% if status %}
-  <p>{{ status.started[:16] | replace("T", " ") }} → {{ status.finished[:16] | replace("T", " ") }} UTC ·
-    {% if status.ok %}<span class="ok">no problems</span>{% else %}<span class="bad">{{ status.problems | length }} problem(s)</span>{% endif %}</p>
-  {% for p in status.problems %}<p class="bad">! {{ p }}</p>{% endfor %}
-  <table>
-    <tr><th>step</th><th>status</th><th>seconds</th><th>what it did</th></tr>
-    {% for s in status.steps %}
-    <tr><td>{{ s.name }}</td>
-        <td class="{{ 'ok' if s.status == 'ok' else ('muted' if s.status == 'skipped' else 'bad') }}">{{ s.status }}</td>
-        <td>{{ s.seconds }}</td><td>{{ s.detail }}</td></tr>
-    {% endfor %}
-  </table>
-  {% if status.waiting %}<p>Waiting for you: {% for k, v in status.waiting.items() %}{{ v }} {{ k }}{{ ", " if not loop.last }}{% endfor %} · <a href="/">see them</a></p>{% endif %}
+  {% for p in status.problems %}{{ ui.flash(p, "bad", "alert") }}{% endfor %}
+  <div class="grid grid-main">
+    <section class="panel glow">
+      <div class="panel-h"><h2>Last run</h2>
+        <span class="meta">{{ ui.when(status.started) }} → {{ ui.when(status.finished) }}</span></div>
+      {% call ui.hint() %}The morning run's steps in order: <b>discover</b> finds postings · <b>triage</b> filters them ·
+        <b>continue</b> resumes crashed applications · <b>apply</b> prepares new ones (never sends) ·
+        <b>requests</b> applies your queued decisions · <b>track</b> reads new mail. The bar is how long each took.{% endcall %}
+      <ol class="timeline">
+        {% for s in status.steps %}
+        {% set tone = "ok" if s.status == "ok" else ("dim" if s.status == "skipped" else "bad") %}
+        <li class="tone-{{ tone }}"><span class="t-dot"></span>
+          <div><div class="t-row"><b>{{ s.name }}</b>{{ ui.chip(s.status, tone) }}<span class="t-dur">{{ s.seconds }} s</span></div>
+            <div class="t-text muted">{{ s.detail }}</div>
+            {{ ui.bar(((s.seconds or 0) / longest * 100) | round(1), tone, 4) }}</div></li>
+        {% endfor %}
+      </ol>
+    </section>
+    <section class="panel">
+      <div class="panel-h"><h2>After the run</h2></div>
+      {% call ui.hint() %}What was waiting for you when the run finished; open the Overview to deal with it.{% endcall %}
+      {% if status.waiting %}
+        <p>Waiting for you:</p>
+        <div class="split">{% for k, v in status.waiting.items() %}{{ ui.chip(v ~ " " ~ k, "warn") }}{% endfor %}</div>
+        <div class="actions"><a class="btn btn-primary" href="/#waiting">See them {{ ui.icon("arrow") }}</a></div>
+      {% else %}
+        {{ ui.empty("check", "Nothing waited for you after this run.") }}
+      {% endif %}
+      <p class="dim small section-gap">Run it now with <code>jobhunt run</code>; schedule it with <code>jobhunt schedule</code>.</p>
+    </section>
+  </div>
 {% else %}
-  <p class="muted">No daily run yet. Run <code>jobhunt run</code>, or schedule it (<code>jobhunt schedule</code>).</p>
+  <section class="panel">{{ ui.empty("activity", "No daily run yet. Run jobhunt run, or schedule it (jobhunt schedule).") }}</section>
 {% endif %}
 
 {% if history %}
-<h2>Earlier runs</h2>
-<table>
-  <tr><th>started</th><th>result</th><th>problems</th></tr>
-  {% for h in history %}
-  <tr><td>{{ h.started[:16] | replace("T", " ") }}</td>
-      <td class="{{ 'ok' if h.ok else 'bad' }}">{{ "ok" if h.ok else "problems" }}</td>
-      <td class="muted">{{ h.problems | join(" · ") }}</td></tr>
-  {% endfor %}
-</table>
+<section class="panel flush section-gap">
+  <div class="panel-h"><h2>Earlier runs</h2><span class="meta">last {{ history | length }}</span></div>
+  {% call ui.hint() %}Past runs and whether any step had problems.{% endcall %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>started</th><th>result</th><th>problems</th></tr></thead>
+    <tbody>
+    {% for h in history %}
+    <tr><td class="nowrap">{{ ui.when(h.started) }}</td>
+        <td>{{ ui.chip("ok" if h.ok else "problems", "ok" if h.ok else "bad") }}</td>
+        <td class="muted small">{{ h.problems | join(" · ") }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
 {% endif %}
 {% endblock %}

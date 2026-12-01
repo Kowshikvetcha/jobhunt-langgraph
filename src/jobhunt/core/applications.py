@@ -175,6 +175,62 @@ class ApplicationStore:
             rows = self._conn.execute(sql, params).fetchall()
         return [r["job_id"] for r in rows]
 
+    def job_status(self, job_id: str) -> dict[str, Any]:
+        """Can the console offer "Apply" for this job? `sent`: an attempt reached
+        the company (never offer it again); `open_id`: an attempt is running or
+        waiting (go there instead)."""
+        with self._lock:
+            sent = self._conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM applications WHERE job_id = ? "
+                "AND outcome IN ('submitted', 'applied_by_you')) OR EXISTS "
+                "(SELECT 1 FROM attempts WHERE job_id = ? AND status = 'confirmed')",
+                (job_id, job_id),
+            ).fetchone()[0]
+            row = self._conn.execute(
+                f"SELECT id FROM applications WHERE job_id = ? AND stage IN {OPEN_STAGES} "
+                "ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        return {"sent": bool(sent), "open_id": row["id"] if row else None}
+
+    def not_applied(self, limit: int = 300) -> list[dict[str, Any]]:
+        """Jobs triage kept (qualified, or needs_me: yours to decide) that have no
+        application yet: the console's "not applied" list, best fit first."""
+        sql = ("SELECT t.job_id, t.verdict, t.reason_code, t.fit_score, j.title, j.company, "
+               "j.location, j.url, j.ats, j.first_seen, "
+               f"{CHANNEL_SQL} AS channel FROM triage t JOIN jobs j ON j.id = t.job_id "
+               "WHERE t.verdict IN ('qualified', 'needs_me') AND NOT EXISTS "
+               "(SELECT 1 FROM applications a WHERE a.job_id = t.job_id) "
+               "ORDER BY t.verdict = 'qualified' DESC, COALESCE(t.fit_score, -1) DESC, "
+               "j.first_seen DESC LIMIT ?")  # fmt: skip
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, (limit,)).fetchall()]
+
+    def overview(self) -> dict[str, Any]:
+        """Counts for the console's dashboard, in one read: postings, triage
+        verdicts, jobs kept but not applied to, JOBS by their latest attempt's
+        (stage, outcome) (a job tried twice counts once), and how far the jobs
+        you applied to got (from their mail)."""
+        with self._lock:
+            c = self._conn
+            postings = c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+            verdicts = {r[0]: r[1] for r in c.execute(
+                "SELECT verdict, COUNT(*) FROM triage GROUP BY verdict")}  # fmt: skip
+            not_started = {r[0]: r[1] for r in c.execute(
+                "SELECT t.verdict, COUNT(*) FROM triage t "
+                "WHERE t.verdict IN ('qualified', 'needs_me') AND NOT EXISTS "
+                "(SELECT 1 FROM applications a WHERE a.job_id = t.job_id) "
+                "GROUP BY t.verdict")}  # fmt: skip
+            outcomes = [dict(r) for r in c.execute(
+                "SELECT stage, outcome, COUNT(*) AS n FROM applications a WHERE a.attempt = "
+                "(SELECT MAX(b.attempt) FROM applications b WHERE b.job_id = a.job_id) "
+                "GROUP BY stage, outcome")]  # fmt: skip
+            progress = {r[0]: r[1] for r in c.execute(
+                "SELECT stage, COUNT(*) FROM job_progress GROUP BY stage")}  # fmt: skip
+        return {"postings": postings, "verdicts": verdicts, "not_started": not_started,
+                "outcomes": outcomes, "progress": progress,
+                "today": self.opened_today_by_channel()}  # fmt: skip
+
     def stuck(self) -> list[dict[str, Any]]:
         """Attempts that stopped on an error (not paused): `jobhunt continue` material."""
         with self._lock:

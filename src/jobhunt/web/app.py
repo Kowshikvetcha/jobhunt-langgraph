@@ -24,11 +24,17 @@ Safety (ADR-040): 127.0.0.1 only; requests for another Host refused (DNS
 rebinding); every form carries a per-process token (a page on another site
 cannot post here); templates escape everything (job titles and mail subjects
 come from the internet); files only from state/artifacts.
+
+Look (ADR-044): one stylesheet and one script, served from web/static by this
+process (no CDN, no build step), and a Content-Security-Policy on every page
+that allows only those: no inline script or style, no request to another site.
+The dashboard's numbers come from web/view.py.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import secrets
 from collections.abc import AsyncIterator
@@ -38,16 +44,34 @@ from urllib.parse import quote, urlparse
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from jobhunt.apply import driver
 from jobhunt.core.applications import Busy
 from jobhunt.core.context import AppContext
 from jobhunt.core.jobs import utc_now
+from jobhunt.web import view
 
 HERE = Path(__file__).parent
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 ARTIFACT_PREFIX = "state/artifacts/"
+# LEARN: a Content-Security-Policy tells the browser what a page may load and
+# run. 'self' only: the console's own CSS/JS, its own screenshots, its own SSE
+# stream. An escaping bug that let a job title inject <script> would still not
+# run it, and no font, chart or script is fetched from another site.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'")  # fmt: skip
+
+
+def asset_version() -> str:
+    """A short hash of the stylesheet and script: '/static/console.css?v=<hash>'
+    makes the browser fetch them again only when they change."""
+    h = hashlib.sha256()
+    for name in ("console.css", "console.js"):
+        h.update((HERE / "static" / name).read_bytes())
+    return h.hexdigest()[:10]
 
 
 def artifact_url(path: str | None) -> str | None:
@@ -75,10 +99,23 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
     running: set[int] = set()
     templates = Jinja2Templates(directory=str(HERE / "templates"))
     templates.env.filters["artifact"] = artifact_url
+    templates.env.filters["when"] = view.when
+    templates.env.globals.update(asset_v=asset_version(), BUCKETS=view.BUCKETS,
+                                 bucket=view.bucket, STAGE_TONES=view.STAGE_TONES,
+                                 MAIL_TONES=view.MAIL_TONES, VERDICTS=view.VERDICTS)  # fmt: skip
     paths = services.settings.paths
+    app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
+
+    sections = {"home.html": "home", "apps.html": "apps", "app.html": "apps",
+                "jobs.html": "jobs", "progress.html": "progress", "run.html": "run"}  # fmt: skip
 
     def page(request: Request, name: str, **ctx: Any) -> HTMLResponse:
-        return templates.TemplateResponse(request, name, {"token": token, **ctx})
+        from jobhunt.runner import read_status
+
+        # the sidebar on every page: where you are, what waits, the last run
+        nav = {"active": sections.get(name, ""), "run": read_status(paths),
+               "waiting": sum(services.applications.waiting_counts().values())}  # fmt: skip
+        return templates.TemplateResponse(request, name, {"token": token, "nav": nav, **ctx})
 
     @app.middleware("http")
     async def local_only(request: Request, call_next: Any) -> Any:
@@ -88,7 +125,13 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         # page from posting a decision.
         if (request.url.hostname or "") not in hosts:
             return HTMLResponse("this console answers on 127.0.0.1 only", status_code=400)
-        return await call_next(request)
+        response = await call_next(request)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            # pages only: a PDF or screenshot opens in the browser's own viewer
+            response.headers["Content-Security-Policy"] = CSP
+            response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     async def checked_form(request: Request) -> Any:
         form = await request.form()
@@ -123,10 +166,13 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
                                         allow_submit=allow_submit)  # fmt: skip
                 elif kind == "continue":
                     await driver.continue_(services, graph, app_id)
+                elif kind == "start":  # a new attempt: run its thread to the first pause
+                    app_row = await asyncio.to_thread(services.applications.get, app_id)
+                    await driver.run_attempt(services, graph, app_row)
                 else:
                     await driver.apply_request(services, graph, req)
         except Busy:
-            if allow_submit or kind == "continue":
+            if allow_submit or kind in ("continue", "start"):
                 flash[app_id] = "Busy: another process is running this application. Try again " \
                                 "in a minute (a live approval is never queued)."  # fmt: skip
             else:
@@ -150,20 +196,33 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         from jobhunt.runner import read_status
 
         store = services.applications
+        data = await asyncio.to_thread(store.overview)
         return page(
             request, "home.html",
             status=await asyncio.to_thread(read_status, paths),
+            o=view.overview(data, services.settings.caps),
             waiting=await asyncio.to_thread(store.listing, stages=("waiting",), limit=200),
             stuck=await asyncio.to_thread(store.stuck),
             recent=await asyncio.to_thread(store.listing, stages=("done", "rejected", "failed"),
-                                           limit=15),
+                                           limit=8),
             queued=await asyncio.to_thread(store.open_requests),
+            sent=await asyncio.to_thread(services.mail.progress, 8),
+            next_up=await asyncio.to_thread(store.not_applied, 8),
         )  # fmt: skip
 
     @app.get("/apps", response_class=HTMLResponse)
     async def apps(request: Request) -> HTMLResponse:
         rows = await asyncio.to_thread(services.applications.listing, limit=300)
-        return page(request, "apps.html", rows=rows)
+        for r in rows:
+            r["bucket"] = view.bucket(r["stage"], r["outcome"])
+        counts = {k: sum(1 for r in rows if r["bucket"] == k) for k in view.BUCKETS}
+        return page(request, "apps.html", rows=rows, counts=counts)
+
+    @app.get("/jobs", response_class=HTMLResponse)
+    async def not_applied(request: Request) -> HTMLResponse:
+        rows = await asyncio.to_thread(services.applications.not_applied, 300)
+        return page(request, "jobs.html", rows=rows, submit_on=services.settings.submit.enabled,
+                    msg=request.query_params.get("msg", ""))  # fmt: skip
 
     @app.get("/app/{app_id}", response_class=HTMLResponse)
     async def detail(request: Request, app_id: int, msg: str = "") -> HTMLResponse:
@@ -184,7 +243,9 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
                 payload = snap.interrupts[0].value
         return page(
             request, "app.html", app=row, payload=payload, values=values, busy=busy,
-            working=working,
+            working=working, steps=view.steps(row, payload["kind"] if payload else None),
+            job=await asyncio.to_thread(services.applications.job_status, row["job_id"]),
+            submit_on=services.settings.submit.enabled,
             # a message from a finished task always; the link's own ("Working on
             # it...") only until the page shows the work itself
             msg=note or ("" if busy else msg),
@@ -194,9 +255,12 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
     @app.get("/progress", response_class=HTMLResponse)
     async def progress(request: Request) -> HTMLResponse:
         mail = services.mail
+        rows = await asyncio.to_thread(mail.progress, 200)
+        stages: dict[str, int] = {}
+        for r in rows:
+            stages[r["stage"]] = stages.get(r["stage"], 0) + 1
         return page(
-            request, "progress.html",
-            rows=await asyncio.to_thread(mail.progress, 200),
+            request, "progress.html", rows=rows, stages=stages,
             unmatched=await asyncio.to_thread(mail.listing, unmatched=True, limit=50),
             recent=await asyncio.to_thread(mail.listing, limit=30),
             gmail=services.gmail is not None,
@@ -210,7 +274,9 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
         if paths.run_history.exists():
             lines = paths.run_history.read_text(encoding="utf-8").splitlines()[-20:]
             history = [json.loads(x) for x in reversed(lines) if x.strip()]
-        return page(request, "run.html", status=read_status(paths), history=history)
+        status = read_status(paths)
+        longest = max((s.get("seconds") or 0 for s in (status or {}).get("steps", [])), default=0)
+        return page(request, "run.html", status=status, history=history, longest=longest or 1)
 
     @app.get("/artifacts/{path:path}")
     async def artifact(path: str) -> FileResponse:
@@ -272,6 +338,33 @@ def create_app(services: Any = None, *, extra_hosts: tuple[str, ...] = ()) -> Fa
             raise HTTPException(400, "confirmed or not_sent")
         schedule(tasks, app_id, "sent", {"sent": what, "note": str(form.get("note", ""))})
         return back(app_id, "Recording it...")
+
+    @app.post("/job/start")
+    async def start_job(request: Request, tasks: BackgroundTasks) -> RedirectResponse:
+        """The Apply button on a job: a new attempt, run in the background to its
+        first pause. Live or dry run, it never sends: a live one stops at the
+        approval, where sending still needs "send it" and the company's name
+        (ADR-030). A job already sent is refused; one in progress is shown."""
+        from jobhunt.core.applications import AlreadyOpen
+
+        form = await checked_form(request)
+        job_id = str(form.get("job_id", "")).strip()
+        mode = "live" if form.get("mode") == "live" else "dry_run"
+        store = services.applications
+        if not job_id or not await asyncio.to_thread(services.mail.job_exists, job_id):
+            return RedirectResponse(f"/jobs?msg={quote('No such job.')}", status_code=303)
+        status = await asyncio.to_thread(store.job_status, job_id)
+        if status["sent"]:
+            return RedirectResponse(f"/jobs?msg={quote('Already sent: not applying twice.')}",
+                                    status_code=303)  # fmt: skip
+        try:
+            row = await driver.open_attempt(services, job_id, mode)
+        except AlreadyOpen:
+            if status["open_id"]:
+                return back(status["open_id"], "This job already has an application in progress.")
+            raise
+        schedule(tasks, row["id"], "start", {})
+        return back(row["id"], "Starting...")
 
     @app.post("/app/{app_id}/continue")
     async def cont(request: Request, app_id: int, tasks: BackgroundTasks) -> RedirectResponse:

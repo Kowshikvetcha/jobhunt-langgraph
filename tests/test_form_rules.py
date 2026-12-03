@@ -191,20 +191,35 @@ def test_old_snapshots_are_pruned(tmp_path: Path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-29", "not-a-date"]
 
 
-async def test_attach_starts_your_chrome_when_its_port_is_closed():
+async def test_attach_starts_your_chrome_when_its_port_is_closed(monkeypatch):
+    import os
     import socket
-    import sys
 
+    from jobhunt.core import browser
     from jobhunt.core.browser import ensure_chrome
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-    assert await ensure_chrome(url, [], 1) == (
-        False, "the automation Chrome is not running ([runner] chrome_command is empty)"
-    )  # fmt: skip
-    # a stand-in for Chrome: opens the debugging port, answers one check, exits
-    code = (f"import socket; s = socket.socket(); s.bind(('127.0.0.1', {port})); s.listen(); "
-            "s.settimeout(20); s.accept()")  # fmt: skip
-    assert await ensure_chrome(url, [sys.executable, "-c", code], 20) == (True, "")
+    # The port stays bound by this socket for the whole test. An earlier version freed
+    # it and had a second Python process bind it again: while that process started,
+    # Windows could hand the free port to any other outgoing connection, the stand-in's
+    # bind failed silently and the test timed out under load. Bound but not listening,
+    # the port refuses connections, exactly like a Chrome that is not running.
+    with socket.socket() as chrome:
+        chrome.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{chrome.getsockname()[1]}"
+        assert await ensure_chrome(url, [], 1) == (
+            False, "the automation Chrome is not running ([runner] chrome_command is empty)"
+        )  # fmt: skip
+
+        started = []
+
+        def fake_chrome(cmd, **kwargs):  # "Chrome" starts and opens its debugging port
+            started.append((cmd, kwargs.get("creationflags")))
+            chrome.listen()
+
+        monkeypatch.setattr(browser.subprocess, "Popen", fake_chrome)
+        cmd = ["chrome.exe", "--remote-debugging-port=9222", "--user-data-dir=profile"]
+        assert await ensure_chrome(url, cmd, 20) == (True, "")
+        sp, detached = browser.subprocess, 0
+        if os.name == "nt":  # it must outlive jobhunt: its own detached process group
+            detached = sp.DETACHED_PROCESS | sp.CREATE_NEW_PROCESS_GROUP
+        assert started == [(cmd, detached)]

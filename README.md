@@ -161,6 +161,7 @@ uv run langgraph dev                     # LangGraph Studio for the graphs in la
 |---|---|
 | [Code walkthrough](docs/walkthrough.md) | One job's journey through the code, function by function: start here |
 | [Explaining the project](docs/interview-prep.md) | Pitch, numbers, stories and practice Q&A for explaining this project |
+| [Knowledge vault](docs/vault/README.md) | An Obsidian vault linking every graph, module, table, setting, command, ADR, chapter and concept: open `docs/vault` as a vault |
 | [00 Roadmap](docs/learn/00-roadmap.md) | Milestones and which concept each one teaches |
 | [01 Mental model](docs/learn/01-langgraph-mental-model.md) | State, nodes, edges, super-steps, context, structured output |
 | [02 Tooling](docs/learn/02-tooling.md) | uv, Studio, `langgraph dev`, LangSmith, diagrams, Windows notes |

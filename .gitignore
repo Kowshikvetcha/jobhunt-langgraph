@@ -19,6 +19,9 @@ build/
 .langgraph_api/
 
 # --- editors / OS ---
+# Obsidian's per-user settings for the docs/vault knowledge base
+docs/vault/.obsidian/
+docs/vault/.trash/
 .vscode/
 .idea/
 Thumbs.db
